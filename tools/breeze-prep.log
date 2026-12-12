@@ -1,0 +1,20 @@
+[2026-11-28T16:50:18.617Z] prep start id=df52c7d2 song=偏爱
+[2026-11-28T16:50:18.624Z] local miss, try online: 偏爱
+[2026-11-28T16:50:19.362Z] download from bilibili BV12c411E7Sw title=在百万豪装录音棚大声听仙剑奇侠传3插曲 张芸京《偏爱》【Hi-res】
+[2026-11-28T16:50:25.589Z] render with E:\AI\whale-cover(翻唱)\data\songs\偏爱.m4a
+[2026-11-28T16:51:40.979Z] render exit=0 out={"ok":false,"error":"render_failed"}
+
+[2026-11-28T16:53:16.532Z] prep start id=67264c9e song=偏爱
+[2026-11-28T16:53:16.541Z] local miss, try online: 偏爱
+[2026-11-28T16:53:16.863Z] bilibili json failed: Unexpected token '<', "<!DOCTYPE "... is not valid JSON
+[2026-11-28T16:53:16.865Z] bilibili no result for 偏爱
+[2026-11-28T16:53:16.869Z] 本地和在线都没找到《偏爱》的原曲，先把音频放进 E:\AI\whale-cover(翻唱)\data\songs（文件名用歌名）再点一次
+[2026-11-28T16:54:12.544Z] prep start id=d25b8137 song=偏爱
+[2026-11-28T16:54:12.549Z] local miss, try online: 偏爱
+[2026-11-28T16:54:13.333Z] bilibili no result for 偏爱 张芸京
+[2026-11-28T16:54:13.338Z] 本地和在线都没找到《偏爱》的原曲，先把音频放进 E:\AI\whale-cover(翻唱)\data\songs（文件名用歌名）再点一次
+[2026-11-28T16:58:42.967Z] prep start id=60df87ff song=偏爱
+[2026-11-28T16:58:42.988Z] local miss, try online: 偏爱
+[2026-11-28T16:58:43.824Z] download from https://www.acfun.cn/v/ac18306068 title=偏爱 cover张芸京
+[2026-11-28T16:58:56.728Z] yt-dlp output missing
+[2026-11-28T16:58:56.731Z] 本地和在线都没找到《偏爱》的原曲，先把音频放进 E:\AI\whale-cover(翻唱)\data\songs（文件名用歌名）再点一次

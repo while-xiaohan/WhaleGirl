@@ -1,0 +1,38 @@
+# ===== 运行时与依赖（不入库）=====
+/runtime/
+**/node_modules/
+**/.venv/
+__pycache__/
+*.pyc
+
+# ===== 运行时数据、日志、密钥（绝不入库）=====
+/data/
+/wechatauto_logs/
+*.key
+*.pem
+
+# ===== 安装包 / 卸载器 / 第三方安装器 =====
+/WhaleLauncher.exe
+/unins000.exe
+/unins000.dat
+/VB-CABLE虚拟声卡/
+/Coopanion/app/
+
+# ===== 大文件与媒体产物 =====
+*.7z
+*.zip
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.db
+*.silk
+*.whl
+
+# ===== 调试截图与手工备份 =====
+/tools/_shot*.png
+*.bak-*
+*.bak
+
+# ===== 本地个人配置（示例文件 config.example.json 保留）=====
+/config/config.json

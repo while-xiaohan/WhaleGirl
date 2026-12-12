@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-16"?>
+
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+
+  <RegistrationInfo>
+
+    <Description>鲸鲸托盘兜底</Description>
+
+    <URI>\WhaleTrayGuard</URI>
+
+  </RegistrationInfo>
+
+  <Principals>
+
+    <Principal id="Author">
+
+      <UserId>S-1-5-21-2217151916-866584145-1021679985-1001</UserId>
+
+      <LogonType>InteractiveToken</LogonType>
+
+    </Principal>
+
+  </Principals>
+
+  <Settings>
+
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+
+    <Hidden>true</Hidden>
+
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+
+    <StartWhenAvailable>true</StartWhenAvailable>
+
+    <IdleSettings>
+
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+
+      <RestartOnIdle>false</RestartOnIdle>
+
+    </IdleSettings>
+
+  </Settings>
+
+  <Triggers>
+
+    <LogonTrigger>
+
+      <UserId>LAPTOP-T2A08VBA\While-XH</UserId>
+
+    </LogonTrigger>
+
+    <CalendarTrigger>
+
+      <StartBoundary>2026-12-09T00:00:00</StartBoundary>
+
+      <Repetition>
+
+        <Interval>PT1M</Interval>
+
+      </Repetition>
+
+      <ScheduleByDay>
+
+        <DaysInterval>1</DaysInterval>
+
+      </ScheduleByDay>
+
+    </CalendarTrigger>
+
+  </Triggers>
+
+  <Actions Context="Author">
+
+    <Exec>
+
+      <Command>C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe</Command>
+
+      <Arguments>-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "E:\AI\WhaleGirl\tools\whale-guard.ps1"</Arguments>
+
+      <WorkingDirectory>E:\AI\WhaleGirl</WorkingDirectory>
+
+    </Exec>
+
+  </Actions>
+
+</Task>

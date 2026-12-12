@@ -1,0 +1,10 @@
+WARNING: git-filter-branch has a glut of gotchas generating mangled history
+	 rewrites.  Hit Ctrl-C before proceeding to abort, then use an
+	 alternative filtering tool such as 'git filter-repo'
+	 (https://github.com/newren/git-filter-repo/) instead.  See the
+	 filter-branch manual page for more details; to squelch this warning,
+	 set FILTER_BRANCH_SQUELCH_WARNING=1.
+Proceeding with filter-branch...
+
+Rewrite 67cab4b9b38a6464716613f0a06b8907b82320ad (1/7) (0 seconds passed, remaining 0 predicted)    Rewrite e46fbfd27a47d3030eca88ddc863cc4110bb32ff (2/7) (1 seconds passed, remaining 2 predicted)    Rewrite f63743b00b75b33baa180e2c47140dace3208cc6 (2/7) (1 seconds passed, remaining 2 predicted)    Rewrite a5208bd2d4975c6331c7025352ef9c17bb73b3e7 (2/7) (1 seconds passed, remaining 2 predicted)    Rewrite 027302e22c3ba4f2f1bfba49d3ebcbf7ab5f87e6 (5/7) (9 seconds passed, remaining 3 predicted)    Rewrite 1f19d68c9db80f5b930e24b5d31b89886a8451c3 (6/7) (11 seconds passed, remaining 1 predicted)    Rewrite e112dfb28907487115ce94743e9d6373e13155b4 (7/7) (13 seconds passed, remaining 0 predicted)    
+Ref 'refs/heads/master' was rewritten

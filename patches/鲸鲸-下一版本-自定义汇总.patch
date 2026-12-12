@@ -1,0 +1,1111 @@
+diff --git a/bridge/app.py b/bridge/app.py
+index 524ed81..7680f6a 100644
+--- a/bridge/app.py
++++ b/bridge/app.py
+@@ -10,9 +10,10 @@ from sticker_mixin import StickerMixin
+ from voice_mixin import VoiceMixin
+ from receiver_mixin import ReceiverMixin
+ from loop_mixin import LoopMixin
++from backlog_mixin import BacklogReplyMixin
+ 
+ 
+-class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin):
++class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin):
+ 
+     def start(self):
+         G.boot('进入 main()')
+@@ -298,6 +299,9 @@ class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceM
+         self.listener = Listener(self.db, interval=0.4)
+         self.listener.add_all(self.on_message)
+         self.listener.start()
++        # 启动后再补一次：关机/断线/监听漏读期间没回的消息只补最近一次，
++        # 已经在实时链路处理过的消息由 backlog_note_live 落水位，不会重复。
++        G.threading.Thread(target=self.backlog_watch, daemon=True, name='backlog-reply').start()
+         self.BATTERY_SENT = {'done': False}
+         self._UIA_READY = {'ts': 0.0, 'ok': None, 'msg': '', 'res': None}
+         G.threading.Thread(target=self.config_watch, daemon=True).start()
+diff --git a/bridge/backlog_mixin.py b/bridge/backlog_mixin.py
+new file mode 100644
+index 0000000..b562199
+--- /dev/null
++++ b/bridge/backlog_mixin.py
+@@ -0,0 +1,282 @@
++# -*- coding: utf-8 -*-
++"""启动/断线后的补回：只补最近、只补一次，不把旧聊天翻出来重发。
++
++设计边界：
++- 私聊默认开启；群聊默认关闭，开启后也只补明确 @/叫她 的消息。
++- 只补最后一次自己发言之后的消息；如果最后一条已经是自己发的，视为已处理。
++- 每条补回会落盘 ``data/backlog-reply-state.json``，同一个消息簇只尝试一次；
++  正常监听处理过的消息也会写入 handledAt，避免同一条既走实时又走补回。
++- 超过 ``maxAgeMinutes`` 的旧消息不补，避免开机后把几天前的聊天全部翻出来。
++"""
++import json
++import os
++import threading
++import time
++
++
++class BacklogReplyMixin:
++    """把「桥接没启动/监听漏读」期间没回的消息补一次。"""
++
++    def _backlog_path(self):
++        return os.path.join(getattr(self, "ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "backlog-reply-state.json")
++
++    def _backlog_ensure_state(self):
++        lock = getattr(self, "_backlog_lock", None)
++        if lock is None:
++            lock = threading.RLock()
++            self._backlog_lock = lock
++        state = getattr(self, "_backlog_state", None)
++        if state is not None:
++            return state
++        with lock:
++            state = getattr(self, "_backlog_state", None)
++            if state is not None:
++                return state
++            path = self._backlog_path()
++            try:
++                with open(path, "r", encoding="utf-8") as fh:
++                    loaded = json.load(fh)
++                if not isinstance(loaded, dict):
++                    loaded = {}
++            except Exception:
++                loaded = {}
++            if not isinstance(loaded.get("chats"), dict):
++                loaded["chats"] = {}
++            loaded.setdefault("version", 1)
++            self._backlog_state = loaded
++            self._backlog_saved_at = 0.0
++            return loaded
++
++    def _backlog_save(self, force=False):
++        state = getattr(self, "_backlog_state", None)
++        if state is None:
++            return
++        now = time.time()
++        if not force and now - float(getattr(self, "_backlog_saved_at", 0.0) or 0.0) < 3.0:
++            return
++        lock = getattr(self, "_backlog_lock", None)
++        if lock is None:
++            return
++        with lock:
++            path = self._backlog_path()
++            try:
++                os.makedirs(os.path.dirname(path), exist_ok=True)
++                tmp = path + ".tmp"
++                with open(tmp, "w", encoding="utf-8") as fh:
++                    json.dump(state, fh, ensure_ascii=False, indent=0)
++                os.replace(tmp, path)
++                self._backlog_saved_at = now
++            except Exception:
++                # 补回状态写不进去不能影响聊天本身；下次扫描会重新尝试。
++                pass
++
++    @staticmethod
++    def _backlog_key(msg):
++        return "%s:%s" % (msg.get("shard") or "", msg.get("local_id") or "")
++
++    def _backlog_record(self, chat):
++        state = self._backlog_ensure_state()
++        rec = state["chats"].get(chat)
++        if not isinstance(rec, dict):
++            rec = {}
++            state["chats"][chat] = rec
++        return rec
++
++    def backlog_note_live(self, username, msg):
++        """正常监听已经接手这条消息：记下水位，补回扫描不再碰它。"""
++        if not bool(getattr(__import__("engine"), "BACKLOG_REPLY_ENABLED", True)):
++            return
++        if not username:
++            return
++        try:
++            sender = str(msg.get("sender_username") or "")
++            me = str(getattr(self, "me", "") or getattr(self, "self_wxid", "") or "")
++            # 自己发出的消息不是“对方在等回复”，不能把补回水位往前推。
++            if sender and me and sender == me:
++                return
++            ts = float(msg.get("create_time") or time.time())
++            key = self._backlog_key(msg)
++            now = time.time()
++            self._backlog_ensure_state()
++            with self._backlog_lock:
++                rec = self._backlog_record(username)
++                rec["lastInboundAt"] = max(float(rec.get("lastInboundAt") or 0), ts)
++                rec["handledAt"] = max(float(rec.get("handledAt") or 0), ts)
++                rec["attemptKey"] = key
++                rec["attemptAt"] = now
++                rec["result"] = "live"
++                self._backlog_state["updatedAt"] = now
++                self._backlog_save()
++        except Exception:
++            pass
++
++    def _backlog_text(self, msg, chat):
++        content = str(msg.get("content") or "").strip()
++        if not content:
++            return ""
++        if chat.endswith("@chatroom"):
++            import engine as G
++            content = G._GROUP_SENDER_PREFIX_RE.sub("", content, count=1).strip()
++        return content
++
++    def _backlog_is_system(self, chat, msg):
++        try:
++            text = self._backlog_text(msg, chat)
++            sender = msg.get("sender_username") or ""
++            try:
++                nickname = self.db.get_nickname(sender) or ""
++            except Exception:
++                nickname = ""
++            return bool(text and __import__("engine").is_system_notice(chat, nickname, text))
++        except Exception:
++            return False
++
++    def _backlog_is_addressed(self, chat, text):
++        """群聊补回必须明确叫到鲸鲸，不能把群里的闲聊翻出来重发。"""
++        try:
++            import engine as G
++            names = self.self_mention_names(chat)
++            mention = G.mention.analyze(text, names, self.display_name(chat))
++            return bool(mention.get("addressed"))
++        except Exception:
++            return False
++
++    def _backlog_pick(self, chat, sessions):
++        """返回 (pending, latest, age)。pending 为新→旧排列。"""
++        try:
++            msgs = self.db.get_messages(chat, limit=16)
++        except Exception as exc:
++            __import__("engine").log_throttled("backlog-read:" + chat, "补回读取失败：%s %r" % (chat, exc), ttl=120)
++            return [], None, 0
++        if not msgs:
++            return [], None, 0
++        pending = []
++        for msg in msgs:
++            sender = str(msg.get("sender_username") or "")
++            if sender and sender == getattr(self, "me", ""):
++                break
++            pending.append(msg)
++        if not pending:
++            return [], None, 0
++        latest = pending[0]
++        age = time.time() - float(latest.get("create_time") or 0)
++        return pending, latest, age
++
++    def backlog_scan_once(self):
++        """扫一轮最近会话，最多补 BACKLOG_MAX_CHATS 个。"""
++        import engine as G
++        if not bool(getattr(G, "BACKLOG_REPLY_ENABLED", True)):
++            return 0
++        self._backlog_ensure_state()
++        if getattr(self, "_backlog_scanning", False):
++            return 0
++        self._backlog_scanning = True
++        attempted = 0
++        try:
++            max_age = float(getattr(G, "BACKLOG_MAX_AGE_SEC", 43200) or 43200)
++            min_age = float(getattr(G, "BACKLOG_MIN_AGE_SEC", 45) or 0)
++            max_chats = max(1, int(getattr(G, "BACKLOG_MAX_CHATS", 4) or 4))
++            now = time.time()
++            sessions = self.db.get_sessions(limit=60) or []
++            for session in sessions:
++                chat = str(session.get("username") or "")
++                if not chat or chat == "filehelper" or chat.startswith("gh_"):
++                    continue
++                if chat == getattr(self, "me", ""):
++                    continue
++                if chat in getattr(self, "dead_chats", set()):
++                    continue
++                if float(getattr(self, "dead_chat_until", {}).get(chat, 0) or 0) > now:
++                    continue
++                last_ts = float(session.get("last_timestamp") or 0)
++                if last_ts and now - last_ts > max_age:
++                    continue
++                is_group = chat.endswith("@chatroom")
++                if is_group and not bool(getattr(G, "BACKLOG_ALLOW_GROUPS", False)):
++                    continue
++                pending, latest, age = self._backlog_pick(chat, session)
++                if not pending or latest is None:
++                    continue
++                if age < min_age or age > max_age:
++                    continue
++                # 最后一条不是文本时先不补：图片/语音需要走媒体识别，
++                # 直接当文本补回会把「[图片]」发给内核，反而更糟。
++                if (latest.get("type") or "") != "文本":
++                    continue
++                parts = []
++                ids = []
++                for msg in reversed(pending):
++                    if (msg.get("type") or "") != "文本":
++                        continue
++                    if self._backlog_is_system(chat, msg):
++                        continue
++                    text = self._backlog_text(msg, chat)
++                    if not text:
++                        continue
++                    parts.append(text)
++                    ids.append(self._backlog_key(msg))
++                if not parts:
++                    continue
++                merged_text = "\n".join(parts)
++                if is_group and not self._backlog_is_addressed(chat, merged_text):
++                    continue
++                key = "|".join(ids)
++                latest_ts = float(latest.get("create_time") or 0)
++                with self._backlog_lock:
++                    rec = self._backlog_record(chat)
++                    if float(rec.get("handledAt") or 0) >= latest_ts:
++                        continue
++                    if rec.get("attemptKey") == key and now - float(rec.get("attemptAt") or 0) < 1800:
++                        continue
++                    # 尝试前先落盘，防止补回过程中桥接重启后同一条再发一次。
++                    rec.update({
++                        "attemptKey": key,
++                        "attemptAt": now,
++                        "handledAt": latest_ts,
++                        "lastInboundAt": max(float(rec.get("lastInboundAt") or 0), latest_ts),
++                        "result": "queued",
++                    })
++                    self._backlog_state["updatedAt"] = now
++                    self._backlog_save(force=True)
++                # 只发一次「补回」，不再额外发“我刚刚没看到”的第二条。
++                payload_msg = dict(latest)
++                payload_msg["username"] = chat
++                payload_msg["type"] = "文本"
++                payload_msg["content"] = merged_text
++                payload_msg["local_id"] = key
++                payload_msg["_backlog"] = True
++                payload_msg["_backlog_count"] = len(parts)
++                payload_msg["_backlog_age"] = int(age)
++                try:
++                    queued = self.pipeline.submit(chat, self.on_message_inner, payload_msg, self.listener)
++                except Exception as exc:
++                    queued = False
++                    G.log("补回入队失败：%s %r" % (G.safe_id(chat), exc))
++                if not queued:
++                    with self._backlog_lock:
++                        rec["result"] = "queue_failed"
++                        self._backlog_save(force=True)
++                    G.log("补回没有排上队：%s" % G.safe_id(chat))
++                    continue
++                attempted += 1
++                G.log("[backlog] stage=queued chat=%s count=%d age=%ds key=%s"
++                      % (G.safe_id(chat), len(parts), int(age), key[-48:]))
++                if attempted >= max_chats:
++                    break
++            return attempted
++        finally:
++            self._backlog_scanning = False
++
++    def backlog_watch(self):
++        import engine as G
++        if not bool(getattr(G, "BACKLOG_REPLY_ENABLED", True)):
++            G.log("补回：已关闭")
++            return
++        # 等 listener、UIA 和内核都稳定后再扫，避免和启动时的实时消息抢同一条。
++        G.time.sleep(max(5, int(getattr(G, "BACKLOG_START_DELAY_SEC", 20) or 20)))
++        while True:
++            try:
++                self.backlog_scan_once()
++            except Exception as exc:
++                G.log_throttled("backlog-scan-fail", "补回扫描失败：%r" % (exc,), ttl=600)
++            G.time.sleep(max(30, int(getattr(G, "BACKLOG_SCAN_EVERY_SEC", 60) or 60)))
+diff --git a/bridge/engine.py b/bridge/engine.py
+index 7739073..d3d0965 100644
+--- a/bridge/engine.py
++++ b/bridge/engine.py
+@@ -107,6 +107,14 @@ ACCOUNT_GUARD = True
+ WINDOW_HWND = 0
+ LOW_BATTERY_PCT = 5.0
+ GOODNIGHT_TEXT = '晚安，电量快没了，我先睡啦，明天见～'
++# 启动/断线补回：只补最近 N 分钟、每条消息簇只尝试一次。
++BACKLOG_REPLY_ENABLED = True
++BACKLOG_MAX_AGE_SEC = 43200
++BACKLOG_MIN_AGE_SEC = 45
++BACKLOG_SCAN_EVERY_SEC = 60
++BACKLOG_START_DELAY_SEC = 20
++BACKLOG_MAX_CHATS = 4
++BACKLOG_ALLOW_GROUPS = False
+ CURRENT_CONFIG = {}
+ CONFIG_SNAPSHOT = None
+ _BOOT_CONFIG_VALID = False
+@@ -224,6 +232,8 @@ def reload_config(path=None, *, config=None):
+     global STALE_AFTER, SYSTEM_SENDER_NAMES, BASE_SYSTEM_SENDERS, MASTER_WXID
+     global VOICE_ENABLED, VOICE_PROVIDER, VOICE_BASE_URL, VOICE_MODEL, VOICE_API_KEY, VOICE_TIMEOUT, VOICE_MAX_SECONDS
+     global CARE_ENABLED, CARE_ALLOW_GROUPS, CARE_ONLY_MASTER, CARE_ALLOW_OTHERS
++    global BACKLOG_REPLY_ENABLED, BACKLOG_MAX_AGE_SEC, BACKLOG_MIN_AGE_SEC
++    global BACKLOG_SCAN_EVERY_SEC, BACKLOG_MAX_CHATS, BACKLOG_ALLOW_GROUPS, BACKLOG_START_DELAY_SEC
+     try:
+         if config is None:
+             with open(path or CONFIG_PATH, 'r', encoding='utf-8-sig') as f:
+diff --git a/bridge/loop_mixin.py b/bridge/loop_mixin.py
+index 0853f9d..16f4088 100644
+--- a/bridge/loop_mixin.py
++++ b/bridge/loop_mixin.py
+@@ -124,6 +124,22 @@ class LoopMixin:
+                 save_state({'lastTs': G.time.time(), 'day': today, 'count': sent})
+ 
+     def battery_watch(self):
++        state_file = G.os.path.join(G.ROOT, 'data', 'battery-goodnight-state.json')
++
++        def load_last_sent():
++            try:
++                with open(state_file, 'r', encoding='utf-8') as f:
++                    return float((G.json.load(f) or {}).get('lastTs') or 0)
++            except Exception:
++                return 0.0
++
++        def save_last_sent(ts):
++            try:
++                from runtime_json import atomic_write_json
++                atomic_write_json(state_file, {'lastTs': float(ts)})
++            except Exception as e:
++                G.log_warn('晚安发送状态保存失败：', repr(e))
++
+         while True:
+             G.time.sleep(30)
+             try:
+@@ -138,7 +154,30 @@ class LoopMixin:
+                 self.BATTERY_SENT['done'] = False
+                 continue
+             if pct <= G.LOW_BATTERY_PCT and (not self.BATTERY_SENT['done']):
++                now = G.time.localtime()
++                # 早上待机唤醒时电量常常还是 0~3%，旧逻辑会立刻给最近 3 个会话发
++                # “晚安，明天见”。这不是真的到晚上，只是睡眠期间掉电/读数滞后，
++                # 所以只在 22:00-06:00 发；白天醒来不补发。
++                if not (now.tm_hour >= 22 or now.tm_hour < 6):
++                    G.log_throttled(
++                        'battery-goodnight-daytime',
++                        '电量低（%.0f%%），现在是 %02d:%02d，跳过晚安（只在夜间发）'
++                        % (pct, now.tm_hour, now.tm_min),
++                        ttl=3600,
++                    )
++                    continue
++                last_sent = load_last_sent()
++                if G.time.time() - last_sent < 12 * 3600:
++                    self.BATTERY_SENT['done'] = True
++                    G.log_throttled(
++                        'battery-goodnight-recent',
++                        '电量低（%.0f%%），最近 12 小时内已经发过晚安，跳过' % pct,
++                        ttl=3600,
++                    )
++                    continue
+                 self.BATTERY_SENT['done'] = True
++                # 先落盘再发，避免发送过程中桥接重启后重复补发同一晚的晚安。
++                save_last_sent(G.time.time())
+                 G.log('电量低（%.0f%%），给最近 3 个会话发晚安' % pct)
+                 try:
+                     for u, name in self.recent_chats(limit=3, within=86400):
+diff --git a/bridge/receiver_mixin.py b/bridge/receiver_mixin.py
+index b139110..689cbb2 100644
+--- a/bridge/receiver_mixin.py
++++ b/bridge/receiver_mixin.py
+@@ -519,8 +519,9 @@ class ReceiverMixin:
+     def describe_emoji(self, msg):
+         """表情包 → 文字描述；失败返回空串（调用方跳过，不回话）。
+ 
+-        收藏策略：先让鲸鲸自己看图判断喜不喜欢，只有她说「收」才落盘；
+-        不再一收到表情包就无条件保存。原始字节先留在内存里，等判断完再决定。
++        收藏策略：只收藏「可爱」的表情包，由视觉模型按统一标准判定；
++        不可爱的（丑图、梗图、截图、低清、擦边、骂人等）一律不落盘。
++        原始字节先留在内存里，等判断完再决定。
+         """
+         try:
+             import base64
+@@ -547,8 +548,12 @@ class ReceiverMixin:
+             raw, frames = preview
+             prompt = (
+                 '这是对方发来的表情包。简短描述主体、表情、动作和画面文字，看不清就说明，不要编造。'
+-                '最后另起一行写你的收藏决定：如果你自己真的喜欢这张、想收进自己的图库，写「[[收]]」；'
+-                '一般、不喜欢或不想收，写「[[不收]]」。不要每张都收，只按你自己的喜好判断。'
++                '然后另起一行只做「收藏判断」，标准是「可爱」：软萌、圆润、Q版、治愈系的卡通角色或小动物，'
++                '表情友善、撒娇、憨态、温柔，画面干净清晰，才是可爱。'
++                '按 1~5 打分写「可爱度：N/5」，4 分及以上写「[[收]]」，3 分及以下写「[[不收]]」。'
++                '这些一律不收：丑的、恶心的、恐怖惊悚的、脏话辱骂或攻击性怼人的、擦边暴露的、血腥暴力的、'
++                '广告或二维码、纯文字图、聊天或网页截图、低清模糊压缩严重的、真人丑照、纯梗图。'
++                '宁可少收，不要滥收，不要因为「有点意思」就收。'
+             )
+             if frames > 1:
+                 prompt += '从左到右是同一动画的%d个抽样帧，结合它们理解，不要当成不同图片；未展示的动作不要猜。' % frames
+@@ -560,10 +565,17 @@ class ReceiverMixin:
+             text = str(data.get('text') or '').strip()[:1200]
+             marks = re.findall(r'\[\[(收|不收)\]\]', text)
+             keep = bool(marks and marks[-1] == '收')
+-            text = re.sub(r'\[\[(?:收|不收)\]\]', '', text).strip()
++            score_hit = re.search(r'可爱度[：:]\s*([1-5])', text)
++            score = int(score_hit.group(1)) if score_hit else None
++            # 双保险：模型打了低分却写「收」时，以分数为准，不收。
++            if keep and score is not None and score < 4:
++                keep = False
++            text = re.sub(r'\[\[(?:收|不收)\]\]', '', text)
++            text = re.sub(r'可爱度[：:]\s*[1-5]\s*(?:/\s*5)?', '', text)
++            text = re.sub(r'\n{3,}', '\n\n', text).strip()
+             G.log('表情包识别（%d帧）：%s' % (frames, G.safe_text(text)))
+             if collect:
+-                G.log('表情包收藏决定：%s' % ('收' if keep else '不收'))
++                G.log('表情包收藏决定：%s（可爱度 %s）' % ('收' if keep else '不收', ('%d/5' % score) if score is not None else '未评分'))
+             if collect and keep and captured.get('raw') and captured.get('format'):
+                 try:
+                     save_original(
+@@ -895,6 +907,10 @@ class ReceiverMixin:
+                     G.log('引用图片读取：%s' % ('已识别' if description else '未取到或未识别'))
+                 content = quote_content_text(quote, description)
+             payload = {'chat_id': username, 'chat_type': 'group' if is_group else 'private', 'user_id': sender or 'unknown', 'senderId': sender or 'unknown', 'sender_id': sender or 'unknown', 'senderName': nickname, 'nickname': nickname, 'text': content, 'msg_id': '%s:%s:%s' % (username, msg.get('shard') or '', msg.get('local_id')), 'at_me': addressed, 'mentioned_names': _mentioned_names, 'self_names': _payload_names, 'chat_title': self.display_name(username) if is_group else ''}
++            if msg.get('_backlog'):
++                payload['backlog'] = True
++                payload['backlogCount'] = int(msg.get('_backlog_count') or 1)
++                payload['backlogDelaySec'] = max(0, int(msg.get('_backlog_age') or 0))
+             diag_module = getattr(G, 'agent_diagnostics', None)
+             flow = diag_module.Flow(G.log) if diag_module else None
+             if flow:
+@@ -1103,6 +1119,13 @@ class ReceiverMixin:
+             if create_time and G.time.time() - create_time > G.STALE_AFTER:
+                 G.log('跳过过期消息（%.0fs 前）：%s' % (G.time.time() - create_time, G.safe_text(msg.get('content') or '')))
+                 return
++            # 实时链路已经接手这条消息：记水位，补回扫描不会再发一遍。
++            note_backlog = getattr(self, 'backlog_note_live', None)
++            if note_backlog is not None:
++                try:
++                    note_backlog(username, msg)
++                except Exception:
++                    pass
+             chat = username or 'unknown'
+             pushed = self.batches.push(chat, msg)
+             # 纯文本走安静窗口。注意：第一条把 chat 标成 queued 后，后续 push 返回
+diff --git a/bridge/runtime_config.py b/bridge/runtime_config.py
+index cda3cb9..5596801 100644
+--- a/bridge/runtime_config.py
++++ b/bridge/runtime_config.py
+@@ -38,6 +38,7 @@ def runtime_snapshot(config, environ=None):
+     w = _section(config, 'wechat')
+     chat = _section(config, 'chat')
+     care = _section(config, 'care')
++    backlog = _section(w, 'backlogReply')
+     voice = _section(config, 'voice')
+     persona = _section(config, 'persona')
+     _section(config, 'server')
+@@ -55,6 +56,11 @@ def runtime_snapshot(config, environ=None):
+     stale = _finite(w.get('staleAfterSec', stale_default), stale_default, positive=True)
+     message_settle_ms = max(0, min(10000, as_int(chat.get('messageSettleMs', 1500), 1500)))
+     group_max_wait_ms = max(message_settle_ms, min(60000, as_int(chat.get('groupMaxBatchWaitMs', 5000), 5000)))
++    backlog_max_age = max(300, min(604800, as_int(backlog.get('maxAgeMinutes', 720) or 720, 720) * 60))
++    backlog_min_age = max(15, min(3600, as_int(backlog.get('minAgeSeconds', 45) or 45, 45)))
++    backlog_scan = max(30, min(3600, as_int(backlog.get('scanEverySeconds', 60) or 60, 60)))
++    backlog_start = max(5, min(300, as_int(backlog.get('startDelaySeconds', 20) or 20, 20)))
++    backlog_chats = max(1, min(20, as_int(backlog.get('maxChatsPerScan', 4) or 4, 4)))
+     wxids = master.get('wxids') or []
+     if not isinstance(wxids, list):
+         raise ValueError('persona.master.wxids 必须是数组')
+@@ -100,6 +106,13 @@ def runtime_snapshot(config, environ=None):
+         'CARE_ONLY_MASTER': as_bool(care.get('onlyMaster', True), True),
+         'CARE_ALLOW_OTHERS': as_bool(care.get('allowOthers', False), False),
+         'CARE_QUIET_MIN': _finite(care.get('quietAfterMinutes', 20) or 0, 20),
++        'BACKLOG_REPLY_ENABLED': as_bool(backlog.get('enabled', True), True),
++        'BACKLOG_MAX_AGE_SEC': float(backlog_max_age),
++        'BACKLOG_MIN_AGE_SEC': float(backlog_min_age),
++        'BACKLOG_SCAN_EVERY_SEC': backlog_scan,
++        'BACKLOG_START_DELAY_SEC': backlog_start,
++        'BACKLOG_MAX_CHATS': backlog_chats,
++        'BACKLOG_ALLOW_GROUPS': as_bool(backlog.get('allowGroups', False), False),
+         'STICKER_TEST_ON': as_bool(features.get('stickers', False), False),
+         'STICKER_COLLECT': as_bool(sticker.get('collectReceived', False), False),
+         'STICKER_COLLECT_DIR': os.path.normpath(os.path.join(
+diff --git a/bridge/voice_mixin.py b/bridge/voice_mixin.py
+index 3f4fca1..d3a5e9e 100644
+--- a/bridge/voice_mixin.py
++++ b/bridge/voice_mixin.py
+@@ -1,5 +1,7 @@
+ # -*- coding: utf-8 -*-
+ """Bridge runtime mixin: VoiceMixin."""
++import os
++
+ import engine as G
+ 
+ 
+diff --git a/bridge/voice_reply.py b/bridge/voice_reply.py
+index b70ca67..eda40ef 100644
+--- a/bridge/voice_reply.py
++++ b/bridge/voice_reply.py
+@@ -1,18 +1,140 @@
+ """Automatic reply transport selection. No API keys or UI operations in policy code."""
++import io
+ import json
+ import math
+ import os
+ import re
+ import shutil
++import socket
+ import subprocess
+ import time
+ import uuid
+ import threading
++import wave
+ from contextlib import ExitStack, contextmanager
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from urllib.parse import urlsplit
+ 
+ _health_lock = threading.Lock()
+ _health = {}  # Per installation, in memory only. Never stores text or credentials.
+ 
++# 本机占位 TTS：翻唱只把它当成「工作进程需要的启动音频」，真正的成品随后
++# 由 cover_file() 替换进 <job>.wav。这里不发任何用户数据，只返回静音 WAV。
++_local_tts_lock = threading.Lock()
++_local_tts_server = None
++_local_tts_wav = None
++
++
++def _silent_wav():
++    buf = io.BytesIO()
++    with wave.open(buf, "wb") as w:
++        w.setnchannels(1)
++        w.setsampwidth(2)
++        w.setframerate(16000)
++        w.writeframes(b"\x00\x00" * 16000)
++    return buf.getvalue()
++
++
++class _LocalTTSHandler(BaseHTTPRequestHandler):
++    def _reply(self):
++        length = int(self.headers.get("Content-Length") or 0)
++        if length:
++            self.rfile.read(length)
++        body = _local_tts_wav or b""
++        self.send_response(200)
++        self.send_header("Content-Type", "audio/wav")
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    do_POST = _reply
++    do_GET = _reply
++
++    def log_message(self, *args):
++        pass
++
++
++def ensure_local_tts(config, log=None):
++        """Address 指向本机时，按需起一个静音 WAV 的占位 TTS 服务。
++
++        只服务 127.0.0.1，不读取请求正文、不回显任何内容；真正的翻唱音频由
++        voice_reply.deliver 在 .ready 后替换。返回 True 表示本机端口可用。
++        """
++        global _local_tts_server, _local_tts_wav
++        address = str((config or {}).get("Address") or "")
++        try:
++            parts = urlsplit(address)
++            host = (parts.hostname or "").lower()
++            port = int(parts.port or 80)
++        except (ValueError, TypeError):
++            return False
++        if parts.scheme != "http" or host not in ("127.0.0.1", "localhost") or not 0 < port < 65536:
++            return False
++        with _local_tts_lock:
++            if _local_tts_server is not None:
++                return True
++            try:
++                with socket.create_connection(("127.0.0.1", port), 0.25):
++                    return True  # 已有本机服务（例如外部占位代理）
++            except OSError:
++                pass
++            try:
++                _local_tts_wav = _silent_wav()
++                server = ThreadingHTTPServer(("127.0.0.1", port), _LocalTTSHandler)
++            except OSError:
++                return False
++            thread = threading.Thread(target=server.serve_forever, name="local-tts", daemon=True)
++            thread.start()
++            _local_tts_server = server
++            if log:
++                try:
++                    log("本地TTS：占位静音服务已启动 127.0.0.1:%d" % port)
++                except Exception:
++                    pass
++            return True
++
++LOCAL_TTS_ADDRESS = "http://127.0.0.1:8898/v1"
++
++def _swap_cover_tts(root):
++    """翻唱任务临时把 Address 指到本机静音占位，普通语音仍用原服务。
++
++    返回原配置文件内容，deliver 结束时原样写回；不永久改用户配置。
++    """
++    path = os.path.join(root, "data", "voice-send.json")
++    try:
++        with open(path, encoding="utf-8-sig") as f:
++            original = f.read()
++        data = json.loads(original)
++    except (OSError, ValueError):
++        return None
++    if not isinstance(data, dict):
++        return None
++    data["Address"] = LOCAL_TTS_ADDRESS
++    temp = path + ".local-tts.tmp"
++    try:
++        with open(temp, "w", encoding="utf-8") as f:
++            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
++        os.replace(temp, path)
++    except OSError:
++        try: os.remove(temp)
++        except OSError: pass
++        return None
++    return original
++
++def _restore_tts(root, original):
++    if original is None:
++        return
++    path = os.path.join(root, "data", "voice-send.json")
++    temp = path + ".restore.tmp"
++    try:
++        with open(temp, "w", encoding="utf-8") as f:
++            f.write(original)
++        os.replace(temp, path)
++    except OSError:
++        try: os.remove(temp)
++        except OSError: pass
++
++
+ # 点歌插件发过来的占位语音：[[cover:单号]]。这种语音不合成，改用本地成品。
+ # 目录可用环境变量 WHALE_COVER_AUDIO 覆盖，默认指向本机的翻唱引擎输出。
+ COVER_RE = re.compile(r"\[\[cover:([A-Za-z0-9_-]{1,40})\]\]")
+@@ -164,6 +286,14 @@ def deliver(root, text, hwnd, prepare, log, allow_foreground=None, cancelled=Non
+         report('synthesis', 'failed', 'VOICE_COVER_MISSING')
+         log("自动语音：占位语音对应的翻唱成品还没生成，回退文字")
+         return False
++    # 翻唱只需要一个能启动工作进程的占位音频，没必要消耗 BreezeBlue 额度；
++    # 普通语音仍然使用配置里的真实 TTS 服务，避免把静音当成正常回复发出去。
++    local_tts_original = _swap_cover_tts(root) if cover else None
++    if cover:
++        try:
++            ensure_local_tts(settings(root), log)
++        except Exception as exc:      # noqa: BLE001
++            log("本地TTS：占位服务启动失败", repr(exc))
+     spoken = COVER_SPOKEN if cover else text
+     directory = os.path.join(root, "data", "voice-send-jobs")
+     os.makedirs(directory, exist_ok=True)
+@@ -298,4 +428,5 @@ def deliver(root, text, hwnd, prepare, log, allow_foreground=None, cancelled=Non
+                     os.remove(path + suffix)
+                 except OSError:
+                     pass
++        _restore_tts(root, local_tts_original)
+         slots.close()
+diff --git a/bridge/window_activation.py b/bridge/window_activation.py
+index 8acac59..ccd3d67 100644
+--- a/bridge/window_activation.py
++++ b/bridge/window_activation.py
+@@ -7,6 +7,8 @@ def activate(hwnd):
+     from ctypes import wintypes
+     import time
+     import win32gui
++    import win32api
++    import win32con
+ 
+     if not hwnd or not win32gui.IsWindow(hwnd):
+         return False
+@@ -23,8 +25,12 @@ def activate(hwnd):
+     for attempt in range(3):
+         if win32gui.IsIconic(hwnd):
+             show(hwnd, 9)
++            # ShowWindowAsync 只是把恢复请求排进微信的 GUI 线程，立刻抢前台会抢空；
++            # 之前最小化窗口在 0.12 秒内连试 3 次全部失败，就是差这段等待。
++            time.sleep(0.28)
+         elif not win32gui.IsWindowVisible(hwnd):
+             show(hwnd, 4)
++            time.sleep(0.18)
+         try:
+             win32gui.BringWindowToTop(hwnd)
+             win32gui.SetForegroundWindow(hwnd)
+@@ -33,7 +39,17 @@ def activate(hwnd):
+         if win32gui.GetForegroundWindow() == hwnd:
+             return True
+         if attempt < 2:
+-            time.sleep(0.12)
++            # 用户正在操作别的窗口时前台锁会拒绝；按一下 ALT 再抢一次。
++            try:
++                win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
++                win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
++                time.sleep(0.05)
++                win32gui.SetForegroundWindow(hwnd)
++            except Exception:
++                pass
++            if win32gui.GetForegroundWindow() == hwnd:
++                return True
++            time.sleep(0.18)
+     return False
+ 
+ 
+diff --git a/bridge/window_mixin.py b/bridge/window_mixin.py
+index 49c10eb..76166fa 100644
+--- a/bridge/window_mixin.py
++++ b/bridge/window_mixin.py
+@@ -170,7 +170,14 @@ class WindowMixin:
+             return '读不到窗口状态（%s）' % type(e).__name__
+ 
+     def normalize_window(self, hwnd):
+-        """微信窗口太小 / 超出屏幕 / 被挪走都会让 UI 自动化点空，统一调成稳定尺寸。"""
++        """不再按固定 1320×900 放大微信窗口。
++
++        以前这里只要发现窗口小于 1080×760，就会改成 1320×900 并挪到 (40,20)；
++        用户把微信缩成小窗放在左上角时，每发送一次就被“突然变大”。UI 自动化
++        实测在 580×450 左右的小窗里也能正常点按，布局校准会自己适配，不需要
++        改窗口尺寸。这里只做最小兜底：窗口完全在屏幕外时按原尺寸挪回可见区，
++        否则一律不动位置和大小。
++        """
+         try:
+             import win32gui
+             import win32con
+@@ -178,14 +185,22 @@ class WindowMixin:
+             sw, sh = (win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
+             rect = win32gui.GetWindowRect(hwnd)
+             x, y, w, h = (rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1])
+-            tw, th = (min(1320, sw - 160), min(900, sh - 160))
+-            need = w < 1080 or h < 760 or w > sw - 80 or (h > sh - 80) or (x < -20) or (y < -20) or (x + w > sw + 20) or (y + h > sh + 20)
+-            if need:
+-                win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, 40, 20, tw, th, win32con.SWP_SHOWWINDOW)
+-                G.log('微信窗口调整：%dx%d @(%d,%d) → %dx%d（保证自动发送稳定）' % (w, h, x, y, tw, th))
+-                G.time.sleep(0.8)
++            if win32gui.IsIconic(hwnd):
++                return
++            if not win32gui.IsWindowVisible(hwnd):
++                return
++            if w <= 0 or h <= 0:
++                return
++            # 只有整个窗口被挪到可见区域之外时才挪回来；尺寸保持原样。
++            if x < -200 or y < -200 or x + w < 40 or y + h < 40:
++                win32gui.SetWindowPos(
++                    hwnd, win32con.HWND_TOP, max(0, min(40, sw - w)), max(0, min(20, sh - h)),
++                    w, h, win32con.SWP_SHOWWINDOW,
++                )
++                G.log('微信窗口在屏幕外，按原尺寸挪回 %dx%d @(%d,%d)' % (w, h, max(0, min(40, sw - w)), max(0, min(20, sh - h))))
++                G.time.sleep(0.3)
+         except Exception as e:
+-            G.log_window_problem('调整微信窗口失败（继续发送）', e)
++            G.log_window_problem('检查微信窗口位置失败（继续发送）', e)
+ 
+     def force_send_foreground(self, fn, *, require_foreground=False):
+         """把微信拉到前台再发送（真正的兜底路径）。
+@@ -207,10 +222,13 @@ class WindowMixin:
+             import win32con
+             if hwnd:
+                 try:
+-                    if not win32gui.IsWindowVisible(hwnd):
++                    if win32gui.IsIconic(hwnd) or (not win32gui.IsWindowVisible(hwnd)):
+                         from window_activation import activate
+                         activate(hwnd)
+-                        G.log('微信在托盘里，已把主窗口拉出来再发送')
++                        if win32gui.IsIconic(hwnd):
++                            G.log('微信处于最小化，已先唤醒再发送')
++                        else:
++                            G.log('微信在托盘里，已把主窗口拉出来再发送')
+                         G.time.sleep(0.4)
+                 except Exception as e:
+                     G.log('拉出微信窗口失败：', repr(e))
+@@ -350,12 +368,16 @@ class WindowMixin:
+             return False
+ 
+     def snapshot_win_state(self):
+-        """记下发送前的「窗口长什么样」，发完要还原。
++        """记下发送前的「窗口长什么样」，发完要原样还原。
+ 
+-        要还原的东西：微信是不是最小化、原来哪个窗口在前台。
++        这里只信当前 GetWindowRect，不信 GetWindowPlacement 的 rcNormalPosition：
++        微信（Qt）的 NormalPosition 经常残留成旧的 1327×905，窗口本身却已经是
++        604×452 的小窗；拿它还原反而会把小窗重新放大。最小化/托盘时也不强行改
++        尺寸，只保持原状态，避免把用户的小窗放大。
+         """
+-        snap = {'hwnd': 0, 'iconic': False, 'visible': True, 'fg': 0}
++        snap = {'hwnd': 0, 'iconic': False, 'visible': True, 'zoomed': False, 'fg': 0, 'rect': None}
+         try:
++            import ctypes
+             import win32gui
+             snap['hwnd'] = int(self.ACCOUNT.get('hwnd') or 0) or self.find_weixin_hwnd() or 0
+             if snap['hwnd']:
+@@ -363,17 +385,24 @@ class WindowMixin:
+                 # 缩在托盘时窗口 visible=False 且不是「最小化」——必须单独记，否则
+                 # 还原时只把前台还回去，微信会一直留在桌面上（看起来像「弹出来没回去」）。
+                 snap['visible'] = bool(win32gui.IsWindowVisible(snap['hwnd']))
++                try:
++                    snap['zoomed'] = bool(ctypes.windll.user32.IsZoomed(snap['hwnd']))
++                except Exception:
++                    snap['zoomed'] = False
++                try:
++                    snap['rect'] = win32gui.GetWindowRect(snap['hwnd'])
++                except Exception:
++                    snap['rect'] = None
+             snap['fg'] = win32gui.GetForegroundWindow() or 0
+         except Exception:
+             pass
+         return snap
+ 
+     def restore_win_state(self, snap):
+-        """把窗口状态还原：微信重新最小化，前台还给刚才那个窗口。
++        """把窗口状态还原：尺寸/位置、最小化/托盘、前台都回到发送前。
+ 
+-        实测（2026-10-25 02:5x）：微信最小化 + 前台是浏览器时发一条，窗口会被抬起约 5 秒；
+-        发完立刻最小化并把前台还回去，用户几乎无感。
+-        SetForegroundWindow 会被前台锁拒绝，所以带 ALT 解锁 + 重试 + SwitchToThisWindow 兜底。
++        只在窗口原本可见且不是最小化时按保存的 GetWindowRect 还原尺寸；最小化/
++        托盘状态只恢复状态，不碰尺寸，避免拿陈旧的 NormalPosition 放大窗口。
+         """
+         if not snap:
+             return
+@@ -383,6 +412,24 @@ class WindowMixin:
+             import win32con
+             import win32api
+             wx = snap.get('hwnd')
++            if wx and win32gui.IsWindow(wx):
++                rect = snap.get('rect')
++                if rect and snap.get('visible') is not False and not snap.get('iconic'):
++                    try:
++                        l, t, r, b = rect
++                        win32gui.SetWindowPos(
++                            wx, 0, l, t, max(1, r - l), max(1, b - t),
++                            win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
++                        )
++                    except Exception as e:
++                        G.log('还原微信窗口矩形失败：%r' % (e,))
++                    G.time.sleep(0.12)
++                if snap.get('zoomed'):
++                    try:
++                        win32gui.ShowWindow(wx, win32con.SW_MAXIMIZE)
++                    except Exception:
++                        pass
++                    G.time.sleep(0.12)
+             if wx and snap.get('iconic'):
+                 try:
+                     win32gui.ShowWindow(wx, win32con.SW_MINIMIZE)
+@@ -390,7 +437,7 @@ class WindowMixin:
+                     pass
+                 G.time.sleep(0.12)
+             elif wx and snap.get('visible') is False:
+-                # 原来是「缩在托盘 / 隐藏」：发完直接藏回去，别把它留在桌面上。
++                # 原来是「缩在托盘 / 隐藏」：发完直接藏回去，尺寸保持窗口自己的状态。
+                 try:
+                     win32gui.ShowWindow(wx, win32con.SW_HIDE)
+                 except Exception:
+diff --git a/config/config.example.json b/config/config.example.json
+index b54e3e2..60b4e29 100644
+--- a/config/config.example.json
++++ b/config/config.example.json
+@@ -132,6 +132,16 @@
+     },
+     "pipelineWorkers": 4,
+     "pipelineQueueLimit": 4,
++    "backlogReply": {
++      "_说明": "启动/断线补回：桥接没启动、监听漏读时，把最近没回的消息补一次。maxAgeMinutes=最多补多久以内的；minAgeSeconds=消息至少放多久才补（避免和实时链路抢）；scanEverySeconds=多久扫一次；maxChatsPerScan=一轮最多补几个会话；allowGroups=群聊是否补，默认关，开了也只补明确@/叫到鲸鲸的。",
++      "enabled": true,
++      "maxAgeMinutes": 720,
++      "minAgeSeconds": 45,
++      "scanEverySeconds": 60,
++      "startDelaySeconds": 20,
++      "maxChatsPerScan": 4,
++      "allowGroups": false
++    },
+     "lowBatteryPercent": 5,
+     "ignoreSenders": [
+       "微信团队",
+@@ -226,7 +236,7 @@
+   "sticker": {
+     "collectReceived": false,
+     "collectDir": "data/stickers/收的表情包",
+-    "_收集说明": "开启后将收到的表情原图去重保存到 collectDir（默认 data/stickers/收的表情包），保留动图；独立于发送开关。",
++    "_收集说明": "开启后鲸鲸会先看收到的表情，只收「可爱度 4 分及以上」的（软萌、Q版、治愈系；丑图、梗图、截图、低清、擦边、骂人的都不收），标记要收时才把原图去重保存到 collectDir（默认 data/stickers/收的表情包），保留动图；独立于发送开关。",
+     "_说明": "表情包（实验性）：总闸在 features.stickers。文件夹 data/stickers/<傲娇|炸毛|开心|自定义>/（中英文名都认）。发哪一类优先由模型在回复里用 [[sticker:分类名]] 决定，程序不猜情绪、不按概率配图；分类没有图或名字不对就不发。demandChance 决定“这一轮要不要在尾部提醒她带一张”（0=不提醒，0.7≈五到六成轮次，1=每轮提醒）；ensureSend=true 时，命中提醒的轮次即使模型没写标记也由程序补一张（1.0 + 开启才约等于每轮都发，难过/求助除外）。控制台可以上传/删除/预览缩略图。",
+     "dir": "data/stickers",
+     "testChat": "文件传输助手",
+diff --git a/docs/延迟回复与补回.md b/docs/延迟回复与补回.md
+new file mode 100644
+index 0000000..eb16832
+--- /dev/null
++++ b/docs/延迟回复与补回.md
+@@ -0,0 +1,63 @@
++# 启动 / 断线补回（延迟回复）
++
++## 解决什么
++
++桥接没启动、微信监听读数据库失败、电脑待机期间，消息不会进实时队列。以前这些消息就永久漏掉了：内核没收到，记忆里也没有，后面再启动也不会补。
++
++现在的逻辑是：桥接稳定启动后，隔一段时间扫最近会话，发现「最后一条是对方发的、自己后面没回过」的消息，就把这一簇消息合并成一次请求补回。
++
++## 行为边界
++
++- 只补 **最近 `maxAgeMinutes`（默认 720 分钟）** 内的消息；更早的不翻旧账。
++- 消息至少放了 `minAgeSeconds`（默认 45 秒）才补，避免和实时监听抢同一条。
++- 同一个会话的一簇消息合并成 **一条回复**，不会一条一条连发。
++- 每个消息簇只尝试一次，状态落盘到 `data/backlog-reply-state.json`；桥接重启也不会重复。
++- 实时监听已经接手过的消息会写 `handledAt`，补回扫描会跳过，不会「实时回一遍、补回再回一遍」。
++- **群聊默认不补**。需要补时把 `allowGroups` 设为 `true`，并且只有明确 @ / 叫到鲸鲸的消息才会补；普通群闲聊不会被翻出来。
++- 图片、语音、卡片暂不补：只补纯文本，避免把 `[图片]` 当正文发出去。
++
++## 配置
++
++在 `config.json` 的 `wechat` 下加：
++
++```json
++"backlogReply": {
++  "enabled": true,
++  "maxAgeMinutes": 720,
++  "minAgeSeconds": 45,
++  "scanEverySeconds": 60,
++  "startDelaySeconds": 20,
++  "maxChatsPerScan": 4,
++  "allowGroups": false
++}
++```
++
++不写这一段也会用默认值（开启、12 小时、45 秒、60 秒扫一次、每轮最多 4 个会话、群聊关）。
++
++## 内核侧
++
++桥接补回时会在请求里带：
++
++```json
++{
++  "backlog": true,
++  "backlogCount": 2,
++  "backlogDelaySec": 3600
++}
++```
++
++内核的 prompt 会加一行「【补回消息】这条是约 X 分钟前发的……」提示，让模型自然接上，不假装刚刚发生，也不编造延迟原因。
++
++## 日志
++
++```text
++[backlog] stage=queued chat=#xxxx count=2 age=3600s key=...
++```
++
++如果出现 `补回读取失败` 或 `补回没有排上队`，检查微信数据库是否可读、桥接是否已加载新代码。
++
++## 手动验收
++
++1. 重启桥接，等 20 秒以上。
++2. 用一个测试私聊发一条消息，然后立刻停掉桥接 2 分钟，再启动。
++3. 启动后 1 分钟内应收到一条补回；重复启动不会重复发。
+diff --git a/src/adapters/gateway.js b/src/adapters/gateway.js
+index a5bba2f..96b67a9 100644
+--- a/src/adapters/gateway.js
++++ b/src/adapters/gateway.js
+@@ -51,6 +51,10 @@ function normalizeInbound(payload, platform) {
+   const noReply = toBool(firstDefined(body, ['no_reply', 'noReply']));
+   // 拍一拍事件：桥接把微信的系统提示转成一条带 pat 标记的入站消息。
+   const pat = toBool(firstDefined(body, ['pat', 'pat_event', 'patEvent']));
++  // 补回：桥接在启动/断线后补发之前漏回的消息，不能让模型假装是刚刚发生。
++  const backlog = toBool(firstDefined(body, ['backlog', 'backlog_reply', 'backlogReply']));
++  const backlogDelaySec = Math.max(0, Number(firstDefined(body, ['backlogDelaySec', 'backlog_delay_sec']) || 0) || 0);
++  const backlogCount = Math.max(1, Number(firstDefined(body, ['backlogCount', 'backlog_count']) || 1) || 1);
+ 
+   return {
+     platform,
+@@ -69,6 +73,9 @@ function normalizeInbound(payload, platform) {
+     chatTitle: String(firstDefined(body, ['chat_title', 'chatTitle', 'room_name', 'roomName', 'group_name', 'groupName', 'title']) ?? ''),
+     noReply,
+     pat,
++    backlog,
++    backlogDelaySec,
++    backlogCount,
+   };
+ }
+ 
+diff --git a/src/infra/config.js b/src/infra/config.js
+index 3881671..b80f147 100644
+--- a/src/infra/config.js
++++ b/src/infra/config.js
+@@ -345,6 +345,17 @@ const DEFAULT_CONFIG = {
+     // 消息调度：同一会话串行、跨会话并发。workers=1 等于旧的全串行行为。
+     pipelineWorkers: 4,
+     pipelineQueueLimit: 8,
++    // 启动/断线补回：只补最近消息，每条消息簇只尝试一次。
++    // 群聊默认关；打开后也只补明确 @/叫到鲸鲸的消息，避免把群闲聊翻出来重发。
++    backlogReply: {
++      enabled: true,
++      maxAgeMinutes: 720,
++      minAgeSeconds: 45,
++      scanEverySeconds: 60,
++      startDelaySeconds: 20,
++      maxChatsPerScan: 4,
++      allowGroups: false,
++    },
+     // 这些会话永不回复（微信团队、订阅号…）。必须是数组：保存时按数组原样写回，
+     // 缺省会退化成字符串，界面上再读就成了一整行。
+     ignoreSenders: [],
+diff --git a/src/infra/configSchema.js b/src/infra/configSchema.js
+index 6a0879c..ac41489 100644
+--- a/src/infra/configSchema.js
++++ b/src/infra/configSchema.js
+@@ -181,6 +181,14 @@ const FIELDS = {
+   'wechat.bgSend.unhideWindow': { type: 'bool' },
+   'wechat.pipelineWorkers': { type: 'int', min: 1, max: 16 },
+   'wechat.pipelineQueueLimit': { type: 'int', min: 1, max: 32 },
++  // 启动/断线补回：把桥接没启动或监听漏读期间的消息补回一次。
++  'wechat.backlogReply.enabled': { type: 'bool' },
++  'wechat.backlogReply.maxAgeMinutes': { type: 'int', min: 5, max: 10080 },
++  'wechat.backlogReply.minAgeSeconds': { type: 'int', min: 15, max: 3600 },
++  'wechat.backlogReply.scanEverySeconds': { type: 'int', min: 30, max: 3600 },
++  'wechat.backlogReply.startDelaySeconds': { type: 'int', min: 5, max: 300 },
++  'wechat.backlogReply.maxChatsPerScan': { type: 'int', min: 1, max: 20 },
++  'wechat.backlogReply.allowGroups': { type: 'bool' },
+ };
+ 
+ function describe(expected) {
+diff --git a/src/infra/features.js b/src/infra/features.js
+index e485e81..27c0835 100644
+--- a/src/infra/features.js
++++ b/src/infra/features.js
+@@ -110,7 +110,7 @@ const REGISTRY = [
+     key: 'careGroups',
+     path: 'care.allowGroups',
+     label: '主动搭话允许进群',
+-    desc: '默认关：群里突然来一句「早安」很社死。打开也只是「可以发群」，不会主动挑群。',
++    desc: '默认关：群里突然来一句「早安」很社死。打开后会按白名单轮到群，轮到就发；不想发群就关掉。',
+     default: false,
+   },
+   {
+@@ -123,8 +123,8 @@ const REGISTRY = [
+   {
+     key: 'proactiveCare',
+     path: 'care.enabled',
+-    label: '主动找话题（群聊里绝不主动）',
+-    desc: '没聊的时候她自己来一句「在干啥」。默认开但只私聊，不会进群；群里突然说早安很容易社死。',
++    label: '主动找话题（私聊 / 群聊）',
++    desc: '没聊的时候她自己来一句「在干啥」。默认开但只私聊；打开「允许进群」后才会按白名单轮换发群。',
+     default: true,
+   },
+ ];
+diff --git a/src/persona/prompt.js b/src/persona/prompt.js
+index 3dfe53e..09c6e98 100644
+--- a/src/persona/prompt.js
++++ b/src/persona/prompt.js
+@@ -399,6 +399,11 @@ function guidanceDynamicLines(msg = {}) {
+   if (typeof msg.addressedToBot === 'boolean') {
+     lines.push(`【当前消息请求机器人回应】${msg.addressedToBot ? '是' : '否'}（仅为路由信息，不改变引用和其他人的代词指向）`);
+   }
++  if (msg.backlog) {
++    const delayMin = Math.max(1, Math.round((Number(msg.backlogDelaySec) || 0) / 60));
++    const count = Math.max(1, Number(msg.backlogCount) || 1);
++    lines.push(`【补回消息】这条是约 ${delayMin} 分钟前发的，${count > 1 ? `中间有 ${count} 条一起补` : '当时没有回复'}；现在自然接上，不要假装刚刚发生，也不要编造为什么延迟。`);
++  }
+   return lines;
+ }
+ 
+diff --git a/src/services/care.js b/src/services/care.js
+index 7b57d10..1f35862 100644
+--- a/src/services/care.js
++++ b/src/services/care.js
+@@ -380,11 +380,10 @@ function careDecide(config, { contacts = null, lastSentTs = 0, sentToday = 0, ac
+   }
+   const busy = new Set((activeWxids || []).map((x) => String(x)));
+   const free = targets.filter((t) => !busy.has(t.wxid));
+-  // 私聊目标轮流来（主人和朋友的优先级不再固定）：别人也能收到主动搭话，
+-  // 不会因为主人一直排在第一位就永远轮不到朋友。当天次数作为轮换下标。
+-  const privateFree = free.filter((t) => !t.isGroup);
+-  const pool = privateFree.length ? privateFree : free;
+-  const target = pool.length ? pool[Math.abs(Number(sentToday) || 0) % pool.length] : null;
++  // 所有已经放行的目标一起轮换（主人 / 朋友 / 群）。以前只要还有私聊候选，
++  // 群就永远进不了 pool，表现就是「开了允许进群也一直不发群」。
++  // 当天次数作为轮换下标，保证每个目标轮流收到。
++  const target = free.length ? free[Math.abs(Number(sentToday) || 0) % free.length] : null;
+   if (!target) return { ...base, due: false, reason: 'all_busy', target: null, targets };
+   return { ...base, due: true, target, targets };
+ }
