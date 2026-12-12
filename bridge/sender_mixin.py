@@ -335,6 +335,12 @@ class SenderMixin:
             except Exception:
                 pass
         if fg() != hwnd:
+            # 前台锁死时（用户在别的窗口连续打字）走强抢：关前台锁超时 + 合并输入队列
+            try:
+                self.force_foreground_hard(hwnd)
+            except Exception:
+                pass
+        if fg() != hwnd:
             G.log('键盘通道：抢不到前台，放弃这次（UIA 也不可用时这条就发不出去了）')
             return False
 
@@ -1413,7 +1419,16 @@ class SenderMixin:
                 if self.fail_streak[chat_username] >= 2:
                     self.fail_streak[chat_username] = 0
                     self.pause_chat(chat_username, chat_display_name)
-            G.log_error('发送最终失败，请把微信窗口保持在桌面、别最小化（这条 %d 字，正文不写日志）' % len(text))
+            # 走到这里说明三条通道都判「确定没进过输入框」（effect_started=False）。
+            # 以前这种失败就是永久丢：backlog 只看「有没有实时回复过」，状态早写成 live。
+            # 现在排进补发队列，等前台松了再试，不让一次前台锁定吃掉整条回复。
+            if not operation.effect_started and not operation.result.handled:
+                try:
+                    self.resend_enqueue(chat_username, chat_display_name, text,
+                                        operation.result.reason or 'send_failed')
+                except Exception:
+                    pass
+            G.log_error('发送最终失败，已排入补发队列（这条 %d 字，正文不写日志）' % len(text))
             return False
 
     def send_at(self, member, text, chat_display_name, chat_username=''):

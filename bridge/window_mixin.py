@@ -250,6 +250,11 @@ class WindowMixin:
                     activate(hwnd)
                     G.time.sleep(0.2)
             if require_foreground and win32gui.GetForegroundWindow() != hwnd:
+                # 再给一次强抢机会：用户在前台连续打字时，普通 activate 会被
+                # 前台锁无声拒绝，这里补上关锁 + 合并输入队列的兜底。
+                self.force_foreground_hard(hwnd)
+                G.time.sleep(0.25)
+            if require_foreground and win32gui.GetForegroundWindow() != hwnd:
                 G.log('前台发送：微信未进入前台，本次未发送')
                 return False
             return fn()
@@ -290,7 +295,82 @@ class WindowMixin:
     def force_foreground(self, hwnd):
         """前台锁拒绝时返回失败，不合并微信和其他窗口的输入队列。"""
         from window_activation import activate
-        return activate(hwnd)
+        ok = activate(hwnd)
+        if ok:
+            return True
+        return self.force_foreground_hard(hwnd)
+
+    def force_foreground_hard(self, hwnd):
+        """前台锁死时的强抢：临时关掉前台锁超时 + 合并输入队列 + ALT 解锁。
+
+        2026-12-12 的故障：用户在豆包/浏览器里连续打字时，Windows 的
+        「前台锁定」会把桥接的 SetForegroundWindow/activate 全部拒掉，
+        日志表现成「前台发送：微信未进入前台，本次未发送」→「键盘通道：抢不到前台」
+        →整条回复被判发送失败。原来只有拍一拍走这套强抢逻辑，正常发消息没有，
+        于是明明窗口可见也发不出去。这里把它抽成通用兜底，发送路径也用它。
+        """
+        try:
+            import ctypes
+            import win32api
+            import win32con
+            import win32gui
+            if not hwnd or not win32gui.IsWindow(hwnd):
+                return False
+            user32 = ctypes.windll.user32
+            if user32.GetForegroundWindow() == hwnd:
+                return True
+            prev_lock = ctypes.c_uint32(0)
+            got_lock = user32.SystemParametersInfoW(0x2000, 0, ctypes.byref(prev_lock), 0)
+            user32.SystemParametersInfoW(0x2001, 0, ctypes.c_void_p(0), 0)
+            try:
+                for _ in range(6):
+                    if user32.GetForegroundWindow() == hwnd:
+                        break
+                    fg = user32.GetForegroundWindow()
+                    tid_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+                    tid_t = user32.GetWindowThreadProcessId(hwnd, None)
+                    if tid_fg:
+                        user32.AttachThreadInput(tid_fg, tid_t, True)
+                    try:
+                        if win32gui.IsIconic(hwnd):
+                            user32.ShowWindow(hwnd, 9)   # SW_RESTORE
+                        else:
+                            user32.ShowWindow(hwnd, 4)   # SW_SHOWNOACTIVATE：只显示不夺焦
+                        user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0,
+                                            0x2 | 0x1 | 0x40)  # TOPMOST|NOSIZE|SHOW
+                        user32.SetForegroundWindow(hwnd)
+                        user32.SetActiveWindow(hwnd)
+                        user32.BringWindowToTop(hwnd)
+                    finally:
+                        if tid_fg:
+                            user32.AttachThreadInput(tid_fg, tid_t, False)
+                    if user32.GetForegroundWindow() != hwnd:
+                        try:
+                            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+                            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+                        except Exception:
+                            pass
+                        try:
+                            user32.SetForegroundWindow(hwnd)
+                        except Exception:
+                            pass
+                    G.time.sleep(0.3)
+                if user32.GetForegroundWindow() != hwnd:
+                    try:
+                        user32.SwitchToThisWindow(hwnd, True)
+                    except Exception:
+                        pass
+                    G.time.sleep(0.2)
+            finally:
+                if got_lock:
+                    user32.SystemParametersInfoW(0x2001, 0, ctypes.c_void_p(prev_lock.value), 0)
+            ok = user32.GetForegroundWindow() == hwnd
+            if not ok:
+                G.log_window_problem('强抢前台仍失败（用户正在操作前台窗口）', None)
+            return ok
+        except Exception as exc:
+            G.log_window_problem('强抢前台异常', exc)
+            return False
 
     def _input_value(self, u):
         """尽量读出输入框当前文字；读不到返回空串。"""

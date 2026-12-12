@@ -11,9 +11,10 @@ from voice_mixin import VoiceMixin
 from receiver_mixin import ReceiverMixin
 from loop_mixin import LoopMixin
 from backlog_mixin import BacklogReplyMixin
+from resend_mixin import ResendMixin
 
 
-class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin):
+class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin, ResendMixin):
 
     def start(self):
         G.boot('进入 main()')
@@ -302,6 +303,8 @@ class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceM
         # 启动后再补一次：关机/断线/监听漏读期间没回的消息只补最近一次，
         # 已经在实时链路处理过的消息由 backlog_note_live 落水位，不会重复。
         G.threading.Thread(target=self.backlog_watch, daemon=True, name='backlog-reply').start()
+        # 回复生成成功、但没送进微信的那部分，由这条线程补发（落盘、跨重启）。
+        G.threading.Thread(target=self.resend_watch, daemon=True, name='resend-reply').start()
         self.BATTERY_SENT = {'done': False}
         self._UIA_READY = {'ts': 0.0, 'ok': None, 'msg': '', 'res': None}
         G.threading.Thread(target=self.config_watch, daemon=True).start()
