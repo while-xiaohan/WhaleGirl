@@ -10,6 +10,14 @@ const { effectiveMaxAgeDays } = require('../core/search/quality');
 const { result, formatResult } = require('../core/search/result');
 const { remaining, errorInfo, report, searchError } = require('../adapters/search/transport');
 
+/** 候选词像不像地名：时间词/天气词/疑问词不算，别让它们挡住配置城市和 IP 兜底。 */
+const NOT_PLACE = /^(今天|明天|后天|昨天|前天|现在|今晚|明早|早上|上午|中午|下午|傍晚|晚上|夜里|周末|这周|下周|最近|天气|天气情况|天气预报|气温|温度|预报|下雨|下雪|刮风|冷不冷|热不热)$/;
+function looksLikePlace(candidate) {
+  const name = String(candidate || '').trim();
+  if (name.length < 2 || name.length > 40) return false;
+  return !NOT_PLACE.test(name);
+}
+
 /** 本地结果和 API 结果合并：API 在前，按 URL 去重，最多保留 limit 条。 */
 function mergeResults(local, api, limit = 4) {
   const items = [];
@@ -114,7 +122,9 @@ async function search({ text = '', history = [], llm, config = {}, now = new Dat
         if (candidate && candidate.length <= 40) {
           place = await locate('geocode', () => places.geocodeCity(candidate, specializedOptions()));
           if (place) city = place.name;
-          else unresolvedCity = true;
+          // 候选词明显不是地名（「今天」「天气」这种）就别把它当成「用户指定了城市」，
+          // 否则会卡死在这一步：不回退配置城市、也不走 IP 定位，最后天气只能空手而归。
+          else unresolvedCity = looksLikePlace(candidate);
         }
       }
       if (!city && !unresolvedCity) city = String(config.city || '').trim();

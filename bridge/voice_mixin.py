@@ -91,35 +91,40 @@ class VoiceMixin:
         # 录音前的「会话验」偶尔会被别的发送打断：同一时刻进来一条新消息，桥把微信
         # 切去回它，工作进程复核发现会话变了就取消。这时一个字都没录进去，重开一次
         # 会话再录就行 —— 只重试一次，避免真的抢不到前台时无限重来。
-        for attempt in range(2):
-            try:
-                sent = G.voice_reply.deliver(G.ROOT, text, hwnd, prepare, G.log, cancelled=cancelled,
-                                             outcome=outcome, send_lock=self.send_lock, **kwargs)
-            finally:
-                self._voice_send_active = False
-                self._switch_mic('real')
-                if snap:
-                    try:
-                        self.restore_win_state(snap)
-                    except Exception as exc:      # noqa: BLE001
-                        G.log('自动语音：还原窗口状态失败', repr(exc))
-            if sent:
-                return sent
-            error = str((outcome or {}).get('Error') or '')
-            interrupted = '窗口或会话已变化' in error
-            if attempt == 0 and interrupted:
-                G.log('自动语音：会话被别的发送打断，重开会话后再录一次')
-                if outcome is not None:
-                    outcome.pop('Status', None)
-                    outcome.pop('Error', None)
+        try:
+            for attempt in range(2):
                 try:
-                    import time as _t
-                    _t.sleep(0.8)
-                except Exception:                 # noqa: BLE001
-                    pass
-                continue
-            return sent
-        return False
+                    sent = G.voice_reply.deliver(G.ROOT, text, hwnd, prepare, G.log, cancelled=cancelled,
+                                                 outcome=outcome, send_lock=self.send_lock, **kwargs)
+                finally:
+                    self._voice_send_active = False
+                if sent:
+                    return sent
+                error = str((outcome or {}).get('Error') or '')
+                interrupted = '窗口或会话已变化' in error
+                if attempt == 0 and interrupted:
+                    G.log('自动语音：会话被别的发送打断，重开会话后再录一次')
+                    if outcome is not None:
+                        outcome.pop('Status', None)
+                        outcome.pop('Error', None)
+                    try:
+                        import time as _t
+                        _t.sleep(0.8)
+                    except Exception:                 # noqa: BLE001
+                        pass
+                    continue
+                return sent
+            return False
+        finally:
+            # 重试期间保持虚拟声卡，只在真正收尾时切回一次。
+            # 每切一次系统默认录音设备，正在用麦克风的程序（豆包语音输入、系统听写）
+            # 都会被打断一次；以前每次重试都切回再切走，等于连着打断两次。
+            self._switch_mic('real')
+            if snap:
+                try:
+                    self.restore_win_state(snap)
+                except Exception as exc:          # noqa: BLE001
+                    G.log('自动语音：还原窗口状态失败', repr(exc))
 
     def _switch_mic(self, target):
         """鲸鲸录音走虚拟声卡（CABLE Output），其余时间把默认录音还给真实麦克风。"""
