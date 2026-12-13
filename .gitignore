@@ -36,3 +36,8 @@ __pycache__/
 
 # ===== 本地个人配置（示例文件 config.example.json 保留）=====
 /config/config.json
+
+# ===== 最小安装构建产物 =====
+/.build/
+/minimal/*.exe
+/minimal/whale-256.png
