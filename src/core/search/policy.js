@@ -37,12 +37,22 @@ function intent(text, route = {}) {
     fresh: route.failed ? undefined : route.fresh };
 }
 
-function cityCandidate(text) {
-  return String(text).replace(/(今天|明天|现在|早上|上午|中午|下午|晚上|夜里)/g, ' ')
-    .replace(/(天气|气温|温度|怎么样|如何|多少度|冷不冷|热不热|下雨|下雪|要不要带伞|带伞)/g, ' ')
+/**
+ * 从用户原话里抠城市名。抠不干净也不怕——调用方还会用 looksLikePlace 再筛一遍；
+ * 这里只负责把「帮我/查下/天气预报/好冷」这类前后缀尽量剥掉，
+ * 免得「帮我看看天气预报 今天好冷」剩下「预报 好冷」这种残渣。
+ * selfName 是角色自己的名字：群里常有人喊「大肥鱼查天气」，不剥掉会被当成地名。
+ */
+function cityCandidate(text, selfName = '') {
+  let raw = String(text || '');
+  const self = String(selfName || '').trim();
+  if (self) raw = raw.split(self).join(' ');
+  return raw
+    .replace(/(今天|明天|后天|昨天|前天|现在|今晚|明早|早上|上午|中午|下午|傍晚|晚上|夜里)/g, ' ')
+    .replace(/(天气预报|天气情况|天气|气温|温度|预报|怎么样|如何|多少度|冷不冷|热不热|下雨|下雪|要不要带伞|带伞)/g, ' ')
     .replace(/[?？!！。，,、\s]+/g, ' ').trim()
-    .replace(/^(?:帮我|请|查一下|查查|看看|的|会不会|会|要不要|吗|呢|呀|啊|\s)+/, '')
-    .replace(/(?:的|会不会|会|要不要|吗|呢|呀|啊|\s)+$/, '').trim();
+    .replace(/^(?:帮我|帮忙|请|麻烦|给我|查一下|查一查|查下|查查|查|搜一下|搜搜|搜|看一下|看看|看|的|会不会|会|要不要|要|吗|呢|呀|啊|吧|\s)+/, '')
+    .replace(/(?:的|会不会|会|要不要|吗|呢|呀|啊|吧|查|看|搜|\s)+$/, '').trim();
 }
 
 module.exports = { gate, inferKind, intent, cityCandidate, weatherSupported, DOMAINS };

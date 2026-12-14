@@ -980,6 +980,7 @@ class Bot {
       text: clean.text,
       history: () => this.recentHeard({ msg, key }).filter(line => line !== clean.text),
       llm: this.llm, config: this.config.websearch || {}, dataDir: this.config.paths?.dataDir || 'data',
+      selfName: this.config.persona?.name || '',
       now: this.now(), timeZone: time.resolveTimeZone(this.config),
       trace: (stage, data) => this.logger?.info('[search] stage=' + stage + ' ' + JSON.stringify(data)),
     });

@@ -11,10 +11,18 @@ const { result, formatResult } = require('../core/search/result');
 const { remaining, errorInfo, report, searchError } = require('../adapters/search/transport');
 
 /** 候选词像不像地名：时间词/天气词/疑问词不算，别让它们挡住配置城市和 IP 兜底。 */
-const NOT_PLACE = /^(今天|明天|后天|昨天|前天|现在|今晚|明早|早上|上午|中午|下午|傍晚|晚上|夜里|周末|这周|下周|最近|天气|天气情况|天气预报|气温|温度|预报|下雨|下雪|刮风|冷不冷|热不热)$/;
+const NOT_PLACE = /^(今天|明天|后天|昨天|前天|现在|今晚|明早|早上|上午|中午|下午|傍晚|晚上|夜里|周末|这周|下周|最近|天气|天气情况|天气预报|气温|温度|预报|下雨|下雪|刮风|冷不冷|热不热|外面|外边|这里|这儿|那里|那边|本地|当地|家里|楼下|室内|户外)$/;
+// 只有「干净的短地名」才算用户指定了城市。夹着需求词、疑问词或空格的一律不认——
+// 否则「帮我看看天气预报 今天好冷」抠出来的「预报 好冷」会被当成地名，
+// 地理编码查不到就判定「用户说了个查不到的城市」，把配置城市和 IP 兜底全挡掉，
+// 最后整轮天气空手而归、退化成泛搜出一堆别的城市。
+const NOT_PLACE_INSIDE = /(天气|预报|气温|温度|下雨|下雪|带伞|多少|怎么|什么|如何|为什么|帮我|帮忙|麻烦|给我|查|搜|看看|看一下|一下|觉得|喜欢|今天|明天|后天|昨天|现在|冷不冷|热不热|好冷|很冷|好热|很热|冷|热|吗|呢|呀|吧)/;
 function looksLikePlace(candidate) {
   const name = String(candidate || '').trim();
-  if (name.length < 2 || name.length > 40) return false;
+  if (name.length < 2 || name.length > 10) return false;
+  if (/\s/.test(name)) return false;
+  if (!/^[\u4e00-\u9fa5A-Za-z·-]+$/.test(name)) return false;
+  if (NOT_PLACE_INSIDE.test(name)) return false;
   return !NOT_PLACE.test(name);
 }
 
@@ -42,7 +50,7 @@ function mergeResults(local, api, limit = 4) {
 }
 
 /** 单轮搜索的唯一入口；只返回证据，不读写会话存储或决定聊天回复。 */
-async function search({ text = '', history = [], llm, config = {}, now = new Date(), timeZone = '', signal, trace, force = false, dataDir = 'data' } = {}, deps = {}) {
+async function search({ text = '', history = [], llm, config = {}, now = new Date(), timeZone = '', signal, trace, force = false, dataDir = 'data', selfName = '' } = {}, deps = {}) {
   if (llm?.config && config.api?.followChat === true) config = resolveSearchConfig({ ...llm.config, websearch: config });
   const providers = deps.providers || web;
   const places = deps.places || weather;
@@ -109,22 +117,31 @@ async function search({ text = '', history = [], llm, config = {}, now = new Dat
       routeFailed: Boolean(route.failed), budgetMs: options().timeoutMs });
     const intent = policy.intent(text, route);
     let q = intent.query;
-    const specializedDeadline = Math.min(deadline, Date.now() + Math.floor(options().timeoutMs * 0.6));
+    const specializedDeadline = Math.min(deadline, Date.now() + Math.floor(options().timeoutMs * 0.75));
     const specializedOptions = () => ({ ...options(), deadline: specializedDeadline,
       timeoutMs: Math.max(0, specializedDeadline - Date.now()) });
     if (intent.kind === 'weather') {
-      let city = intent.city;
+      let city = String(intent.city || '').trim();
       let place = null;
       let unresolvedCity = false;
       // 用户本句的地点优先于配置；只有没说地点时才用配置和本机公网 IP。
       if (!city && active()) {
-        const candidate = policy.cityCandidate(text);
-        if (candidate && candidate.length <= 40) {
-          place = await locate('geocode', () => places.geocodeCity(candidate, specializedOptions()));
+        const candidate = policy.cityCandidate(text, selfName);
+        if (candidate && candidate.length >= 2 && candidate.length <= 40) {
+          let geocodeFailed = false;
+          try {
+            place = await places.geocodeCity(candidate, specializedOptions());
+          } catch (err) {
+            // 网络/超时失败不能当成「用户说了个查不到的城市」，否则天气直接不打。
+            geocodeFailed = true;
+            const info = errorInfo(err);
+            attempts.push({ provider: 'geocode', status: 'failed', code: info.code, error: info });
+            say('failed', { provider: 'geocode', ...info });
+          }
           if (place) city = place.name;
-          // 候选词明显不是地名（「今天」「天气」这种）就别把它当成「用户指定了城市」，
-          // 否则会卡死在这一步：不回退配置城市、也不走 IP 定位，最后天气只能空手而归。
-          else unresolvedCity = looksLikePlace(candidate);
+          // 只有「确实像地名 + 地理编码明确回空」才算用户指定了城市；
+          // 抠出残渣（「预报 好冷」）或网络失败都要继续往配置城市、IP 定位兜底。
+          else unresolvedCity = !geocodeFailed && looksLikePlace(candidate);
         }
       }
       if (!city && !unresolvedCity) city = String(config.city || '').trim();
@@ -133,6 +150,15 @@ async function search({ text = '', history = [], llm, config = {}, now = new Dat
         const value = await call('open-meteo', () => providers.weatherResult(city, { ...specializedOptions(), ...(place ? { place } : {}) }));
         if (value.status === 'ok') return finish(value);
         remember(value);
+        // 路由器给的地名查不到（口语、错别字、根本不是地名）时，退回配置城市再试一次，
+        // 别让一个坏地名把整轮天气打死。
+        const fallbackCity = String(config.city || '').trim();
+        if (!place && fallbackCity && fallbackCity !== city && active()) {
+          const retry = await call('open-meteo', () => providers.weatherResult(fallbackCity, specializedOptions()));
+          if (retry.status === 'ok') return finish(retry);
+          remember(retry);
+          city = fallbackCity;
+        }
       }
       // 补地点时保留“明天/带伞”等原需求，避免天气失败后退化成泛查城市天气。
       if (city && !q.includes(city)) q = city + ' ' + q;
