@@ -92,7 +92,11 @@ def runtime_snapshot(config, environ=None):
         'STALE_AFTER': stale, 'LOG_LEVEL': level if level in ('debug', 'info', 'error') else 'info',
         'MESSAGE_SETTLE_MS': message_settle_ms, 'GROUP_MAX_BATCH_WAIT_MS': group_max_wait_ms,
         'KEYBOARD_FALLBACK': as_bool(w.get('keyboardFallback', True), True),
-        'BACKGROUND_SEND': not moments_foreground and as_bool(w.get('backgroundSend', True), True),
+        # 2026-12-15：朋友圈发表总开关曾经顺手把 BACKGROUND_SEND 关掉，于是
+        # 只要「朋友圈发表」开着，所有聊天回复都改走抢前台通道；用户在用豆包/
+        # 浏览器时前台锁拒绝，整条回复就发不出去（下午 17:09、19:42 那几条就是这么丢的）。
+        # 发表本身跑在独立进程里、自己会核验前台，不该拿全局开关惩罚普通回复。
+        'BACKGROUND_SEND': as_bool(w.get('backgroundSend', True), True),
         'MOMENTS_FORCE_FOREGROUND': moments_foreground,
         'BG_SEND': parse_bg_send(w), 'PIPELINE_WORKERS': workers,
         'PIPELINE_QUEUE_LIMIT': max(1, min(32, as_int(w.get('pipelineQueueLimit', 8) or 8, 8))),

@@ -89,6 +89,13 @@ class SenderMixin:
         hwnd = self._bg_hwnd()
         if not hwnd:
             return False
+        # 微信正停在朋友圈页面时不要用零焦点通道切会话：发表流程正在同一个窗口里操作。
+        try:
+            if self.foreground_is_moments():
+                operation.record('not_sent', 'moments_open')
+                return False
+        except Exception:
+            pass
         allow_foreground = G.BG_SEND.get('fallback', True)
         if allow_foreground and self.BG_STATS.get('residueHwnd') == hwnd:
             operation.record('not_sent', 'background_residue_session')
@@ -245,7 +252,7 @@ class SenderMixin:
                 return False
             if not is_blank(input_value(u)):
                 raise G.DraftDirtyError('UIA 输入框有草稿或不可读，本条不输入')
-            if require_foreground or getattr(G, 'MOMENTS_FORCE_FOREGROUND', False):
+            if require_foreground:
                 window = self.snapshot_win_state()
                 if not window['hwnd'] or window['fg'] != window['hwnd']:
                     operation.record('cancelled', 'uia_foreground_lost')

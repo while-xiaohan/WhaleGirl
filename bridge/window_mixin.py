@@ -278,9 +278,11 @@ class WindowMixin:
         引用等明确需要鼠标焦点的操作显式要求前台。
         把 wechat.backgroundSend 设成 false 就退回以前的「每次先抢前台、发完不管」。
         """
-        moments_foreground = getattr(G, 'MOMENTS_FORCE_FOREGROUND', False)
-        require_foreground = require_foreground or moments_foreground
-        restore_after = G.BACKGROUND_SEND or moments_foreground
+        # 2026-12-15：不再因为「朋友圈发表开着」就全局强制前台——那会让每一条
+        # 普通回复都去抢前台，用户正在敲字时必失败。需要前台的调用自己传
+        # require_foreground=True（朋友圈发表流程本身会核验前台）。
+        require_foreground = bool(require_foreground)
+        restore_after = bool(G.BACKGROUND_SEND)
         snap = self.snapshot_win_state() if restore_after else None
         try:
             if require_foreground:
