@@ -41,6 +41,12 @@ function keywordOf(value, max = 20) {
   return Array.from(s).slice(0, max).join('');
 }
 
+// 名字归一化：只留字母数字并小写，和桥接 _norm() 保持同一口径，
+// 这样「yy. / yy / YY」在两边都算同一个人，不会一边认得出来一边认不出来。
+function normalizeName(value) {
+  return String(value == null ? '' : value).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
 function dayKey(ms, tz = '') {
   return time.dayKey(Number(ms) || Date.now(), tz);
 }
@@ -166,6 +172,48 @@ class MomentsService {
       ...lines,
       '（这些是朋友圈内容，不是当前聊天；只在主人问起时参考，不要主动向其他人提及，也不要把缓存当成实时动态。若主人问更早或更新的内容，说明需要重新读取。）',
     ].join('\n');
+  }
+  /**
+   * 用户口中的名字能不能对到朋友圈里的某个人。
+   *
+   * 聊天里下达「给 xx 点赞」时先在内存里对一遍名字，对不上就当普通聊天处理：
+   * 打开朋友圈再失败会在微信窗口里留下一次无意义的跳转，比让模型直接回一句
+   * 「我没找到这个人」更扰人。桥接侧 _resolve_publisher 还会再做一次完整解析
+   * （通讯录备注、昵称、wxid 反查），这里只做便宜的前置过滤，认得出来才动手。
+   */
+  canResolve(name) {
+    const want = normalizeName(name);
+    if (!want) return false;
+    const alias = this.aliasMap()[String(name || '').trim()];
+    const candidates = new Set([want]);
+    if (alias) candidates.add(normalizeName(alias));
+    for (const item of ((this.latest && this.latest.items) || [])) {
+      const shown = normalizeName(item && item.nickname);
+      if (shown && candidates.has(shown)) return true;
+    }
+    for (const value of Object.values(this.aliasMap())) {
+      const shown = normalizeName(value);
+      if (shown && candidates.has(shown)) return true;
+    }
+    return false;
+  }
+  // 别名表：data/moments-aliases.json 是桥接那边认的名字，这里只读不改。
+  // 文件很小，按 mtime 缓存一次，主人在设置页改完也能立刻生效。
+  aliasMap() {
+    const out = { ...((this.config && this.config.moments && this.config.moments.aliases) || {}) };
+    const file = this.dir ? path.join(path.dirname(this.dir), 'moments-aliases.json') : '';
+    if (!file) return out;
+    try {
+      const stat = fs.statSync(file);
+      if (!this._aliasCache || this._aliasCache.mtime !== stat.mtimeMs) {
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+        this._aliasCache = { mtime: stat.mtimeMs, map: raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {} };
+      }
+      for (const [key, value] of Object.entries(this._aliasCache.map || {})) {
+        if (String(value || '').trim()) out[String(key).trim()] = String(value).trim();
+      }
+    } catch { /* 文件不存在就用 config 里的 */ }
+    return out;
   }
   loadState() {
     const empty = { liked: new Set(), attempted: {}, day: '', count: 0 };
@@ -485,6 +533,27 @@ class MomentsService {
       query: { publisher, keyword, content, replyTo },
     }, body.account);
   }
+  /**
+   * 人手点的互动：先排队等前面的读取/发表跑完，再开始，而不是直接 409。
+   *
+   * 自动点赞仍然用 action()：它被占用就该放弃这一轮，不能让定时任务跟着排队。
+   * 这里只服务「启动器按钮」和「聊天指令」两处人在等结果的手动操作。
+   */
+  async actionWait(body = {}, waitMs = 20000) {
+    const deadline = Date.now() + Math.max(0, Math.min(60000, Number(waitMs) || 0));
+    let lastError = null;
+    while (Date.now() < deadline) {
+      try {
+        return this.action(body);
+      } catch (err) {
+        if (!err || err.statusCode !== 409) throw err;
+        lastError = err;
+        await delay(250);
+      }
+    }
+    if (lastError) throw lastError;
+    return this.action(body);
+  }
   complete(body = {}) {
     if (!body || typeof body !== 'object') throw fail('朋友圈结果格式无效');
     const job = this.current(body.id);
@@ -492,6 +561,7 @@ class MomentsService {
     if (body.error) {
       job.status = 'failed';
       // 桥接只传固定错误码，原始异常/本机路径不进入接口结果。
+      job.code = clean(body.error, 60);
       job.error = job.action ? actionError(body.error) : readError(body.error);
     } else if (job.action) {
       job.status = body.performed === true ? 'unconfirmed' : 'failed';
@@ -518,7 +588,9 @@ class MomentsService {
   result(id) {
     const j = this.current(id);
     // account 只在内部用于绑定/校验，不返回给界面。
-    return { ok: true, id: j.id, status: j.status, error: j.error, items: j.items };
+    // code 是桥接回传的固定错误码（publisher_not_found 等），聊天指令靠它
+    // 说人话；error 仍然是给界面看的中文提示。
+    return { ok: true, id: j.id, status: j.status, error: j.error, code: j.code || '', items: j.items };
   }
 }
 

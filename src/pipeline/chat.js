@@ -42,6 +42,8 @@ const { stripSilenceMark, stripStickerMarks, stripPatMark } = require('../core/r
 const context = require('../core/context');
 const { isEcho } = require('../core/echo');
 const { extractMentionNames } = require('../core/mentions');
+// 聊天里的朋友圈互动指令解析：单独一个文件，方便这一批改动打成 patch 移植到下一版。
+const { parseMomentsCommand } = require('../core/momentsCommand');
 const { cannedReply, dismissReply } = require('./stages/canned');
 const reminderCore = require('../core/reminder');
 const stickers = require('../adapters/stickers');
@@ -57,6 +59,10 @@ const SEPARATE_REPLY_RE = /(?:^|[，。！？\s])(?:请|麻烦|能不能|可以|
 const PAT_COMMAND_RE = /^(?:请\s*)?(?:你(?:能不能|可不可以|也可以|能|可以)?\s*)?(?:快|来|给我|再)?\s*(?:拍一拍|拍拍|拍|戳一戳|戳戳)\s*(?:我(?:一下下?)?|一下下?我)(?:可以吗|好吗|吗|嘛|呗|吧|呀|啊)?[\s。！!？?~～]*$/u;
 // 拍一拍回执最多等多久：桥接的硬截止是 9 秒，30 秒还没回执就当「没拍到」把额度还回去。
 const PAT_ACK_WAIT_MS = 30000;
+// 聊天里的朋友圈互动：先给前面的读取/发表任务最多 20 秒让路，再等点赞本身 45 秒。
+// 点赞要在微信里开朋友圈、按数据库标尺定位、真的点一下，实测十几秒，留足余量。
+const MOMENTS_COMMAND_QUEUE_MS = 20000;
+const MOMENTS_COMMAND_TIMEOUT_MS = 45000;
 
 /** 管理员能用的全部命令：魔咒验证成功后直接回这份清单，配「帮助」也用它 */
 function adminCommandList() {
@@ -2277,6 +2283,77 @@ class Bot {
     }
   }
 
+  /**
+   * 执行聊天里下达的朋友圈互动指令。
+   *
+   * 为什么愿意等：点赞要在微信里打开朋友圈、按数据库标尺定位动态、真点一下，
+   * 实测十几秒。桥接等内核回复没有读超时，所以这里等出结果再回一句，
+   * 用户拿到的是真实结论，而不是先回「好」然后无声失败。
+   * 等不到也照实说，不留「点了但没反应」。
+   */
+  async runMomentsCommand(cmd) {
+    const who = cmd.publisher;
+    let job;
+    try {
+      job = await this.moments.actionWait({
+        action: cmd.action,
+        publisher: who,
+        ...(cmd.content ? { content: cmd.content } : {}),
+      }, MOMENTS_COMMAND_QUEUE_MS);
+    } catch (err) {
+      this.logger?.warn?.('[moments] 聊天指令未执行 type=' + ((err && (err.code || err.name)) || 'Error'));
+      return {
+        action: 'reply',
+        reply: '朋友圈那边还占着，没排上队…过一会儿再跟我说一次吧',
+        bubbles: [],
+        reason: 'moments_busy',
+      };
+    }
+    const final = job && job.id ? await this.waitMomentsResult(job.id, MOMENTS_COMMAND_TIMEOUT_MS) : null;
+    const status = (final && final.status) || '';
+    const code = (final && final.code) || '';
+    this.logger?.info?.(`[moments] 聊天指令 action=${cmd.action} status=${status || 'timeout'} code=${code || '-'}`);
+    return {
+      action: 'reply',
+      reply: this.momentsCommandReply(cmd, status, code),
+      bubbles: [],
+      reason: 'moments_command',
+    };
+  }
+
+  /** 等一条朋友圈任务出结果；任务过期或超时返回 null，由调用方当成「没等到」。 */
+  async waitMomentsResult(id, timeoutMs) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      let state;
+      try { state = this.moments.result(id); } catch { return null; }
+      if (['done', 'failed', 'unconfirmed'].includes(state.status)) return state;
+    }
+    return null;
+  }
+
+  /** 把任务状态翻成人话；错误码来自桥接的固定码表，不暴露异常原文。 */
+  momentsCommandReply(cmd, status, code) {
+    const who = cmd.publisher;
+    const isComment = cmd.action === 'comment';
+    if (status === 'unconfirmed') {
+      return isComment ? '评论发出去啦～' : `点好啦，给${who}点了个赞～`;
+    }
+    if (!status) {
+      return isComment
+        ? '评论还在发，没等到结果…你瞄一眼朋友圈有没有出现'
+        : `已经在点了，但没等到结果，你瞄一眼${who}最新那条是不是已经赞了`;
+    }
+    if (code === 'publisher_not_found') return `翻了半天没找到「${who}」，名字跟微信里显示的一样吗？`;
+    if (code === 'target_not_found' || code === 'target_mismatch') return `没翻到${who}的那条动态，可能太久远了…`;
+    if (code === 'cancel_not_found') return '没找到取消点赞的入口，这次没动，别重复点';
+    if (code === 'permission') return '朋友圈缓存被系统拦住了，得用管理员权限跑启动器才行';
+    if (code === 'unsupported') return '当前这版微信依赖不支持朋友圈互动…';
+    if (code === 'interaction_failed') return '微信那边没点成，窗口好像被占了，等一下再叫我试？';
+    return isComment ? '评论没发出去…你先看下微信里的状态' : '这次没点成，你先看下微信里的状态';
+  }
+
   /** handle 的实际处理体，由 handle() 按会话串行调用（不同会话仍然并发） */
   async _handleOnce(rawMsg, { signal, localWechat } = {}) {
     // 私聊「拍拍我」是明确动作，不需要过模型：直接让桥接拍一下。
@@ -2288,6 +2365,18 @@ class Bot {
         && PAT_COMMAND_RE.test(early.text.trim())) {
       this.logger?.info('[pat] 私聊收到拍一拍请求，直接回拍');
       return { action: 'pat', pat: true, patId: this.reservePat(early), reason: 'pat_command' };
+    }
+    // 私聊让鲸鲸去朋友圈点赞/评论也是明确动作：不过模型，直接走桥接的手动互动通道。
+    // 只在「主人私聊 + 名字能在本地朋友圈快照里对上」时动手：对不上就当普通聊天，
+    // 不去开朋友圈白跑一趟（那会在微信窗口里跳一下，比回一句「没找到」更扰人）。
+    // 群聊不认这个指令，避免被别人一句话指使去点别人的朋友圈。
+    if (localWechat && early.platform === 'wechat' && early.chatType === 'private'
+        && this.moments && typeof this.moments.actionWait === 'function'
+        && typeof isVerifiedOwner === 'function' && isVerifiedOwner(this.config, early)) {
+      const momentsCommand = parseMomentsCommand(early.text);
+      if (momentsCommand && this.moments.canResolve(momentsCommand.publisher)) {
+        return this.runMomentsCommand(momentsCommand);
+      }
     }
     // 别人拍她：回不回话、回不回拍由设置页（/pat）的概率决定；
     // 群聊只回话、不主动拍（微信只能按最近一条好友消息的头像拍，容易拍错人）。
