@@ -2293,6 +2293,12 @@ class Bot {
    */
   async runMomentsCommand(cmd) {
     const who = cmd.publisher;
+    // 已经赞过的动态别再点：微信浮层里「赞」会变成「取消」，点了必然失败，
+    // 回了「没点成」反而让用户以为出问题。
+    if (cmd.action === 'like' && this.moments.alreadyLiked(who)) {
+      this.logger?.info?.('[moments] 聊天指令 action=like 跳过：已赞过');
+      return { action: 'reply', reply: `${who}最新那条我早赞过啦～`, bubbles: [], reason: 'moments_already_liked' };
+    }
     let job;
     try {
       job = await this.moments.actionWait({
@@ -2350,7 +2356,7 @@ class Bot {
     if (code === 'cancel_not_found') return '没找到取消点赞的入口，这次没动，别重复点';
     if (code === 'permission') return '朋友圈缓存被系统拦住了，得用管理员权限跑启动器才行';
     if (code === 'unsupported') return '当前这版微信依赖不支持朋友圈互动…';
-    if (code === 'interaction_failed') return '微信那边没点成，窗口好像被占了，等一下再叫我试？';
+    if (code === 'interaction_failed') return '微信那边没点成：要么窗口被占了，要么这条已经赞过了，你瞄一眼朋友圈？';
     return isComment ? '评论没发出去…你先看下微信里的状态' : '这次没点成，你先看下微信里的状态';
   }
 

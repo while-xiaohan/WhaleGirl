@@ -197,6 +197,31 @@ class MomentsService {
     }
     return false;
   }
+  /**
+   * 某个人最新一条动态是不是已经赞过了。
+   *
+   * 微信的“…”浮层在已赞过的动态上只会显示「取消」，再点「赞」根本点不到，
+   * 重复点赞必然走到 interaction_failed。聊天里说「给她点赞」时先看一眼快照，
+   * 已经赞过就直说，别让用户以为又失败了一次。
+   */
+  alreadyLiked(name) {
+    const item = this.latestOf(name);
+    return Boolean(item && item.likedByMe === true);
+  }
+  /** 名字对应的最新一条动态；对不上返回 null。别名和大小写口径与 canResolve 一致。 */
+  latestOf(name) {
+    const want = normalizeName(name);
+    if (!want) return null;
+    const alias = this.aliasMap()[String(name || '').trim()];
+    const targets = new Set([want]);
+    if (alias) targets.add(normalizeName(alias));
+    let best = null;
+    for (const item of ((this.latest && this.latest.items) || [])) {
+      if (!item || !targets.has(normalizeName(item.nickname))) continue;
+      if (!best || (Number(item.create_time) || 0) > (Number(best.create_time) || 0)) best = item;
+    }
+    return best;
+  }
   // 别名表：data/moments-aliases.json 是桥接那边认的名字，这里只读不改。
   // 文件很小，按 mtime 缓存一次，主人在设置页改完也能立刻生效。
   aliasMap() {

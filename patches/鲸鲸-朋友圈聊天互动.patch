@@ -149,7 +149,7 @@ index 183740d..dd7f694 100644
    router.get('/api/moments/result', (runtime, req, res, info) => {
      local(req);
 diff --git a/src/pipeline/chat.js b/src/pipeline/chat.js
-index 44aa8ed..3148fe7 100644
+index 44aa8ed..2875b87 100644
 --- a/src/pipeline/chat.js
 +++ b/src/pipeline/chat.js
 @@ -42,6 +42,8 @@ const { stripSilenceMark, stripStickerMarks, stripPatMark } = require('../core/r
@@ -172,7 +172,7 @@ index 44aa8ed..3148fe7 100644
  
  /** 管理员能用的全部命令：魔咒验证成功后直接回这份清单，配「帮助」也用它 */
  function adminCommandList() {
-@@ -2277,6 +2283,77 @@ class Bot {
+@@ -2277,6 +2283,83 @@ class Bot {
      }
    }
  
@@ -186,6 +186,12 @@ index 44aa8ed..3148fe7 100644
 +   */
 +  async runMomentsCommand(cmd) {
 +    const who = cmd.publisher;
++    // 已经赞过的动态别再点：微信浮层里「赞」会变成「取消」，点了必然失败，
++    // 回了「没点成」反而让用户以为出问题。
++    if (cmd.action === 'like' && this.moments.alreadyLiked(who)) {
++      this.logger?.info?.('[moments] 聊天指令 action=like 跳过：已赞过');
++      return { action: 'reply', reply: `${who}最新那条我早赞过啦～`, bubbles: [], reason: 'moments_already_liked' };
++    }
 +    let job;
 +    try {
 +      job = await this.moments.actionWait({
@@ -243,14 +249,14 @@ index 44aa8ed..3148fe7 100644
 +    if (code === 'cancel_not_found') return '没找到取消点赞的入口，这次没动，别重复点';
 +    if (code === 'permission') return '朋友圈缓存被系统拦住了，得用管理员权限跑启动器才行';
 +    if (code === 'unsupported') return '当前这版微信依赖不支持朋友圈互动…';
-+    if (code === 'interaction_failed') return '微信那边没点成，窗口好像被占了，等一下再叫我试？';
++    if (code === 'interaction_failed') return '微信那边没点成：要么窗口被占了，要么这条已经赞过了，你瞄一眼朋友圈？';
 +    return isComment ? '评论没发出去…你先看下微信里的状态' : '这次没点成，你先看下微信里的状态';
 +  }
 +
    /** handle 的实际处理体，由 handle() 按会话串行调用（不同会话仍然并发） */
    async _handleOnce(rawMsg, { signal, localWechat } = {}) {
      // 私聊「拍拍我」是明确动作，不需要过模型：直接让桥接拍一下。
-@@ -2289,6 +2366,18 @@ class Bot {
+@@ -2289,6 +2372,18 @@ class Bot {
        this.logger?.info('[pat] 私聊收到拍一拍请求，直接回拍');
        return { action: 'pat', pat: true, patId: this.reservePat(early), reason: 'pat_command' };
      }
@@ -270,7 +276,7 @@ index 44aa8ed..3148fe7 100644
      // 群聊只回话、不主动拍（微信只能按最近一条好友消息的头像拍，容易拍错人）。
      const patReceived = localWechat && early.platform === 'wechat'
 diff --git a/src/services/moments.js b/src/services/moments.js
-index 4b13eb1..ae036ff 100644
+index 4b13eb1..327e56e 100644
 --- a/src/services/moments.js
 +++ b/src/services/moments.js
 @@ -41,6 +41,12 @@ function keywordOf(value, max = 20) {
@@ -286,7 +292,7 @@ index 4b13eb1..ae036ff 100644
  function dayKey(ms, tz = '') {
    return time.dayKey(Number(ms) || Date.now(), tz);
  }
-@@ -167,6 +173,48 @@ class MomentsService {
+@@ -167,6 +173,73 @@ class MomentsService {
        '（这些是朋友圈内容，不是当前聊天；只在主人问起时参考，不要主动向其他人提及，也不要把缓存当成实时动态。若主人问更早或更新的内容，说明需要重新读取。）',
      ].join('\n');
    }
@@ -314,6 +320,31 @@ index 4b13eb1..ae036ff 100644
 +    }
 +    return false;
 +  }
++  /**
++   * 某个人最新一条动态是不是已经赞过了。
++   *
++   * 微信的“…”浮层在已赞过的动态上只会显示「取消」，再点「赞」根本点不到，
++   * 重复点赞必然走到 interaction_failed。聊天里说「给她点赞」时先看一眼快照，
++   * 已经赞过就直说，别让用户以为又失败了一次。
++   */
++  alreadyLiked(name) {
++    const item = this.latestOf(name);
++    return Boolean(item && item.likedByMe === true);
++  }
++  /** 名字对应的最新一条动态；对不上返回 null。别名和大小写口径与 canResolve 一致。 */
++  latestOf(name) {
++    const want = normalizeName(name);
++    if (!want) return null;
++    const alias = this.aliasMap()[String(name || '').trim()];
++    const targets = new Set([want]);
++    if (alias) targets.add(normalizeName(alias));
++    let best = null;
++    for (const item of ((this.latest && this.latest.items) || [])) {
++      if (!item || !targets.has(normalizeName(item.nickname))) continue;
++      if (!best || (Number(item.create_time) || 0) > (Number(best.create_time) || 0)) best = item;
++    }
++    return best;
++  }
 +  // 别名表：data/moments-aliases.json 是桥接那边认的名字，这里只读不改。
 +  // 文件很小，按 mtime 缓存一次，主人在设置页改完也能立刻生效。
 +  aliasMap() {
@@ -335,7 +366,7 @@ index 4b13eb1..ae036ff 100644
    loadState() {
      const empty = { liked: new Set(), attempted: {}, day: '', count: 0 };
      if (!this.dir) return empty;
-@@ -485,6 +533,27 @@ class MomentsService {
+@@ -485,6 +558,27 @@ class MomentsService {
        query: { publisher, keyword, content, replyTo },
      }, body.account);
    }
@@ -363,7 +394,7 @@ index 4b13eb1..ae036ff 100644
    complete(body = {}) {
      if (!body || typeof body !== 'object') throw fail('朋友圈结果格式无效');
      const job = this.current(body.id);
-@@ -492,6 +561,7 @@ class MomentsService {
+@@ -492,6 +586,7 @@ class MomentsService {
      if (body.error) {
        job.status = 'failed';
        // 桥接只传固定错误码，原始异常/本机路径不进入接口结果。
@@ -371,7 +402,7 @@ index 4b13eb1..ae036ff 100644
        job.error = job.action ? actionError(body.error) : readError(body.error);
      } else if (job.action) {
        job.status = body.performed === true ? 'unconfirmed' : 'failed';
-@@ -518,7 +588,9 @@ class MomentsService {
+@@ -518,7 +613,9 @@ class MomentsService {
    result(id) {
      const j = this.current(id);
      // account 只在内部用于绑定/校验，不返回给界面。
