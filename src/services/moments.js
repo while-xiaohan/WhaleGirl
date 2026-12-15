@@ -70,6 +70,7 @@ function readError(code) {
 function actionError(code) {
   if (code === 'unsupported') return '当前微信依赖不支持朋友圈互动';
   if (code === 'target_not_found') return '没有找到匹配的发布者和正文关键词，请换一段更准确的正文关键词';
+  if (code === 'publisher_not_found') return '没有找到这个发布者：请按微信里显示的名字填（朋友圈里显示的可能是备注名，不是备注前的昵称）';
   if (code === 'target_mismatch') return '找到的动态与发布者/关键词不完全一致，已放弃操作，避免误点';
   if (code === 'cancel_not_found') return '没有找到「取消点赞」入口，未执行操作，避免误点成点赞';
   return '互动未完成：请在微信中检查目标动态和可能留下的评论草稿';
@@ -471,7 +472,11 @@ class MomentsService {
     if (!['like', 'unlike', 'comment', 'reply'].includes(body.action)) throw fail('不支持的朋友圈操作');
     const publisher = clean(body.publisher, 120), keyword = clean(body.keyword, 100);
     const content = clean(body.content, 1000), replyTo = clean(body.replyTo, 120);
-    if (!publisher || !keyword) throw fail('请同时填写发布者昵称和动态正文关键词');
+    if (!publisher) throw fail('请填写发布者昵称（按微信里显示的名字填）');
+    // 点赞只给名字就够了：默认对她最新的一条动态动手，不用再抄正文关键词。
+    if (!keyword && !['like', 'unlike'].includes(body.action)) {
+      throw fail('请同时填写发布者昵称和动态正文关键词');
+    }
     if (['comment', 'reply'].includes(body.action) && !content) throw fail('评论内容不能为空');
     if (body.action === 'reply' && !replyTo) throw fail('请填写被回复者昵称');
     this.idle();

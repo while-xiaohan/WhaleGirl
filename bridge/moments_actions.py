@@ -9,6 +9,9 @@
     把 ``WxResponse`` 收敛成固定错误码（日志不写昵称和评论正文）。
 """
 
+import json
+import os
+
 # 手动互动只处理最近一段屏幕，避免一次点击滚太多页、把微信窗口占住。
 MAX_SCREENS = 20
 # 一条动态最多让“…”浮层重试几轮；再久就该让用户自己确认微信状态了。
@@ -75,6 +78,107 @@ def _failure_code(action):
     return 'cancel_not_found' if action == 'unlike' else 'interaction_failed'
 
 
+def _moment_posts(moment, limit=500):
+    """朋友圈时间线（昵称 + wxid），用于把「用户口中的名字」对到显示名。"""
+    try:
+        db = getattr(getattr(moment, '_wx', None), '_db', None)
+        if db is None:
+            return []
+        from wechatauto import MomentDB
+        return list(MomentDB(db).get_moments(limit=limit) or [])
+    except Exception:
+        return []
+
+
+def _norm(value):
+    """只留字母数字并小写：'yy.' / 'yy' / 'YY' 视为同一个名字。"""
+    return ''.join(ch for ch in str(value or '').lower() if ch.isalnum())
+
+
+def _alias_map():
+    """config.json 里的 moments.aliases：用户怎么称呼 → 朋友圈里的显示名。"""
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'data', 'config.json'), encoding='utf-8') as fh:
+            cfg = json.load(fh)
+        raw = ((cfg.get('moments') or {}).get('aliases') or {})
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v or '').strip()}
+    except Exception:
+        return {}
+
+
+def _resolve_publisher(moment, publisher, posts=None):
+    """把用户填的名字对到朋友圈里的显示名。
+
+    2026-12-15 的故障：用户填「歪歪」，而她朋友圈显示的是备注「yy.」，
+    数据库里没有任何叫「歪歪」的人 → 库的昵称精确匹配直接返回 None，
+    界面只看到「点了没反应」。这里依次尝试：
+      1. 显示名精确 / 归一化相等（忽略大小写标点）；
+      2. 通讯录备注、昵称、微信号 → wxid → 该 wxid 在朋友圈里的显示名。
+    """
+    name = (publisher or '').strip()
+    if not name:
+        return ''
+    # 用户自己的叫法优先（"歪歪" → "yy."），没有配别名就按显示名走。
+    alias = _alias_map().get(name)
+    if alias:
+        name = alias
+    posts = posts if posts is not None else _moment_posts(moment)
+    by_name = {}
+    for post in posts:
+        shown = (post.get('nickname') or '').strip()
+        if shown:
+            by_name.setdefault(shown, post.get('username') or '')
+    if name in by_name:
+        return name
+    want = _norm(name)
+    if want:
+        for shown in by_name:
+            if _norm(shown) == want:
+                return shown
+    db = getattr(getattr(moment, '_wx', None), '_db', None)
+    if db is None:
+        return ''
+    rows = []
+    try:
+        for row in (db.search_contact(name) or []):
+            if row.get('username'):
+                rows.append(row)
+    except Exception:
+        pass
+    # search_contact 还按微信号/别名模糊查，字母很像就会串人（填 H 会命中
+    # 微信号里带 h 的号）。先把备注/昵称真正对得上的排到前面。
+    def rank(row):
+        # 备注和昵称都要看：朋友圈里显示的是「备注优先」，但用户嘴里说的
+        # 往往是昵称（填 H、显示 yy. 就是这种情况）。
+        want_norm = _norm(name)
+        texts = [_norm(row.get('remark') or ''), _norm(row.get('nick_name') or '')]
+        if want_norm and want_norm in texts:
+            return 0
+        if want_norm and any(want_norm in t for t in texts if t):
+            return 1
+        return 2
+
+    ordered = []
+    try:
+        exact = db.username_by_nickname(name)
+        if exact:
+            ordered.append(exact)
+    except Exception:
+        pass
+    for row in sorted(rows, key=rank):
+        usr = row.get('username')
+        if usr and usr not in ordered:
+            ordered.append(usr)
+    for wxid in ordered:
+        for post in posts:
+            if post.get('username') == wxid and (post.get('nickname') or '').strip():
+                return post['nickname'].strip()
+    return ''
+
+
 def perform(moment, action, query, log=None):
     """执行一次朋友圈互动。
 
@@ -96,12 +200,22 @@ def perform(moment, action, query, log=None):
         raise ValueError('unsupported action')
     publisher = (query.get('publisher') or '').strip()
     keyword = (query.get('keyword') or '').strip()
-    if not publisher or not keyword or moment is None:
+    if not publisher or moment is None:
         return note('target_not_found')
     if action in ('comment', 'reply') and not query.get('content'):
         return note('interaction_failed')
     if action == 'reply' and not query.get('replyTo'):
         return note('interaction_failed')
+
+    posts = _moment_posts(moment)
+    resolved = _resolve_publisher(moment, publisher, posts)
+    if not resolved:
+        # 名字不在最近的朋友圈时间线里：直接告诉内核，别让用户盯着「没反应」。
+        return note('publisher_not_found')
+    publisher = resolved
+    # 点赞/取消点赞允许只给名字：默认对这个人最新的一条动手。
+    if not keyword and action not in ('like', 'unlike'):
+        return note('target_not_found')
 
     trace('朋友圈互动：开始 action=%s' % action)
     _open_moments(moment, log)
