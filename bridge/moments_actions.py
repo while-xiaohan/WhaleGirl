@@ -96,17 +96,34 @@ def _norm(value):
 
 
 def _alias_map():
-    """config.json 里的 moments.aliases：用户怎么称呼 → 朋友圈里的显示名。"""
+    """用户怎么称呼 → 朋友圈里的显示名。
+
+    读 data/moments-aliases.json（内核不会改写这个文件），再叠加
+    config.json 的 moments.aliases，后者优先。
+    """
+    def load(path):
+        try:
+            with open(path, encoding='utf-8') as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v or '').strip()}
+        except Exception:
+            pass
+        return {}
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    merged = load(os.path.join(root, 'data', 'moments-aliases.json'))
     try:
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, 'data', 'config.json'), encoding='utf-8') as fh:
             cfg = json.load(fh)
-        raw = ((cfg.get('moments') or {}).get('aliases') or {})
-        if not isinstance(raw, dict):
-            return {}
-        return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v or '').strip()}
+        extra = ((cfg.get('moments') or {}).get('aliases') or {})
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                if str(v or '').strip():
+                    merged[str(k).strip()] = str(v).strip()
     except Exception:
-        return {}
+        pass
+    return merged
 
 
 def _resolve_publisher(moment, publisher, posts=None):
