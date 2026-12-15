@@ -2376,13 +2376,18 @@ class Bot {
     // 只在「主人私聊 + 名字能在本地朋友圈快照里对上」时动手：对不上就当普通聊天，
     // 不去开朋友圈白跑一趟（那会在微信窗口里跳一下，比回一句「没找到」更扰人）。
     // 群聊不认这个指令，避免被别人一句话指使去点别人的朋友圈。
-    if (localWechat && early.platform === 'wechat' && early.chatType === 'private'
-        && this.moments && typeof this.moments.actionWait === 'function'
-        && typeof isVerifiedOwner === 'function' && isVerifiedOwner(this.config, early)) {
-      const momentsCommand = parseMomentsCommand(early.text);
-      if (momentsCommand && this.moments.canResolve(momentsCommand.publisher)) {
+    const momentsCommand = parseMomentsCommand(early.text);
+    if (momentsCommand) {
+      const owner = typeof isVerifiedOwner === 'function' && isVerifiedOwner(this.config, early);
+      const ready = Boolean(this.moments) && typeof this.moments.actionWait === 'function';
+      const resolved = ready && this.moments.canResolve(momentsCommand.publisher);
+      if (localWechat && early.platform === 'wechat' && early.chatType === 'private' && owner && resolved) {
         return this.runMomentsCommand(momentsCommand);
       }
+      // 看起来像指令却没执行：只记关卡结论，不记正文，排查「说了没反应」看这一行。
+      this.logger?.debug?.('[moments] 指令未执行 gate=' + JSON.stringify({
+        local: Boolean(localWechat), owner, ready, resolved,
+      }));
     }
     // 别人拍她：回不回话、回不回拍由设置页（/pat）的概率决定；
     // 群聊只回话、不主动拍（微信只能按最近一条好友消息的头像拍，容易拍错人）。

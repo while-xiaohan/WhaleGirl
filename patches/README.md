@@ -54,5 +54,9 @@ git apply --3way "patches\鲸鲸-朋友圈聊天互动.patch"
 - 想改触发范围：只改 `src/core/momentsCommand.js`（认哪些说法）和
   `chat.js` 里的 `MOMENTS_COMMAND_QUEUE_MS` / `MOMENTS_COMMAND_TIMEOUT_MS`（等多久）。
 - 只在**主人私聊**生效，群聊和别人说话都不会触发；名字对不上朋友圈快照时按普通聊天处理。
+- 主人身份按 **wxid** 认（`persona.master.wxids`）。只填昵称时这个指令不会触发
+  （昵称不算凭据，日志里会留 `[moments] 指令未执行 gate={...,"owner":false}`）。
+- 已经赞过的动态不会再点一次：微信浮层在已赞动态上只有「取消」，重复点赞必然失败，
+  所以先看快照里的 `likedByMe`，赞过就直接回「早赞过啦」。
 - 桥接侧不用改：执行仍走 `bridge/moments_actions.py`，那一层已经在上游之外改好了
   （发布者名字解析、点赞免正文关键词、`data/moments-aliases.json` 别名表）。
