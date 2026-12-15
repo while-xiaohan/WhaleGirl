@@ -1,6 +1,6 @@
 # 下一版本补丁说明
 
-这两个 patch 都用 **WhaleGirl 根目录** 作为工作目录，路径是 `bridge/...`、`src/...`，不是 `WhaleGirl/...`。
+这些 patch 都用 **WhaleGirl 根目录** 作为工作目录，路径是 `bridge/...`、`src/...`，不是 `WhaleGirl/...`。
 
 ## 文件
 
@@ -10,6 +10,11 @@
 - `鲸鲸-下一版本-自定义汇总.patch`
   当前工作区相对 git 基线的全部自定义改动，包含语音回复、窗口尺寸保护、电池晚安、补回、表情包只收可爱（可爱度 ≥4 分）等。适合整机迁移或重装后一次性恢复。
   这是「补回功能」的超集，二选一应用即可，不要两个都打。
+
+- `鲸鲸-朋友圈聊天互动.patch`
+  聊天里让鲸鲸去朋友圈点赞/评论（`给 yy. 点赞`），以及手动互动遇到任务占用时排队等待。
+  新增 `src/core/momentsCommand.js`，改动 `src/pipeline/chat.js`、`src/services/moments.js`、`src/http/routes/moments.js`。
+  与上面两个补丁互不重叠，可以单独应用。
 
 ## 应用
 
@@ -33,3 +38,21 @@ git apply --3way "patches\鲸鲸-下一版本-补回功能.patch"
 - 补回只补纯文本，图片/语音/卡片不会补。
 - 群聊默认不补；开启后也只补明确 @/叫到鲸鲸的消息。
 - 补回是「补一次」，不是「一直重试」；发送失败不会每分钟反复轰炸。
+
+## 朋友圈聊天互动补丁
+
+```powershell
+cd E:\AI\WhaleGirl
+git apply --check "patches\鲸鲸-朋友圈聊天互动.patch"
+git apply --3way "patches\鲸鲸-朋友圈聊天互动.patch"
+```
+
+- 应用后**重启内核**（启动器「内核」页 → 重启）才生效，这个功能在内核进程里。
+- 升级后如果 `src/pipeline/chat.js` 的 `_handleOnce` 开头被改过，冲突只会落在
+  「拍拍我」分支后面那一段；保住 `parseMomentsCommand` + `runMomentsCommand` 两处即可。
+  `src/core/momentsCommand.js` 是新文件，永远不会冲突。
+- 想改触发范围：只改 `src/core/momentsCommand.js`（认哪些说法）和
+  `chat.js` 里的 `MOMENTS_COMMAND_QUEUE_MS` / `MOMENTS_COMMAND_TIMEOUT_MS`（等多久）。
+- 只在**主人私聊**生效，群聊和别人说话都不会触发；名字对不上朋友圈快照时按普通聊天处理。
+- 桥接侧不用改：执行仍走 `bridge/moments_actions.py`，那一层已经在上游之外改好了
+  （发布者名字解析、点赞免正文关键词、`data/moments-aliases.json` 别名表）。
