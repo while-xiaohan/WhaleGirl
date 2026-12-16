@@ -60,3 +60,22 @@ git apply --3way "patches\鲸鲸-朋友圈聊天互动.patch"
   所以先看快照里的 `likedByMe`，赞过就直接回「早赞过啦」。
 - 桥接侧不用改：执行仍走 `bridge/moments_actions.py`，那一层已经在上游之外改好了
   （发布者名字解析、点赞免正文关键词、`data/moments-aliases.json` 别名表）。
+
+## 朋友圈发表修复补丁（2026-12-16）
+
+```powershell
+cd E:\AI\WhaleGirl
+git apply --check "patches\鲸鲸-朋友圈发表修复.patch"
+git apply --3way "patches\鲸鲸-朋友圈发表修复.patch"
+```
+
+- 修的是什么：「立即发表一条」点下去没反应。原因是模型写草稿偶尔不按 JSON 输出
+  （写成 `text: ... emotion: ...` 的普通文本，或回 `{"text":null}`），旧代码一次不合格
+  就直接 `filtered`，不重试也不写原因。现在 `src/services/momentsPublisher.js` 会容错解析
+  （标准 JSON / 代码块 / `text: ...` 懒人格式 / 中文心情），草稿不合格最多重试 3 次
+  （把上一次哪里不合格反馈给模型），最终失败也会把原因写进 `publish-state.json` 的 `error`。
+- 顺带：`bridge/moments_publish.py` 打开右键菜单时如果被别的窗口抢走焦点（`focus changed`），
+  会把微信拉回前台、重开菜单，最多 3 轮，不再直接报 `ocr_transport_error`。
+- `手机远程控制/server.js` + `public/app.js`：发表状态显示中文状态和失败原因（手机页面展示层，
+  重启手机远程控制服务/启动器后才会刷新）。
+- 应用后**重启内核** + **重启桥接** 才生效。
