@@ -933,9 +933,16 @@ function momentsPanel(moments) {
     run(() => runPageCommand('moments-publish-save', undefined, body));
   }, true));
   const publishStatus = document.createElement('p');
-  const states = { idle: '暂无发表任务', generating: '正在生成', queued: '排队中', failed: '发表失败',
-    unconfirmed: '已操作微信，请核对结果', state_error: '当前发表状态不可用' };
-  publishStatus.textContent = [states[moments.status] || moments.status, moments.preview].filter(Boolean).join(' · ');
+  const states = { idle: '暂无发表任务', generating: '正在生成（最多试 3 次草稿）', checking: '正在准备', queued: '排队中', failed: '发表失败',
+    confirmed: '已发表', sending: '正在发到微信', unconfirmed: '已操作微信，请核对结果',
+    filtered: '草稿没通过校验，未发表', no_material: '近期没有可用素材', model_unavailable: '聊天模型不可用',
+    state_error: '当前发表状态不可用' };
+  const publishErrors = { invalid_format: '草稿格式异常', too_short: '草稿太短', too_long: '草稿太长',
+    sensitive: '草稿含敏感词', identity: '草稿带昵称', copied: '草稿引用原话', duplicate: '和上次发过的重复',
+    invalid_draft: '草稿无效', ocr_transport_error: '微信窗口被抢焦点或识别失败', account_not_verified: '账号未确认',
+    window_unavailable: '微信窗口不可用', window_focus_lost: '微信窗口焦点被抢走', job_cancelled: '任务已取消' };
+  publishStatus.textContent = [states[moments.status] || moments.status,
+    moments.error ? (publishErrors[moments.error] || moments.error) : '', moments.preview].filter(Boolean).join(' · ');
   publish.append(publishStatus);
   if (moments.online) {
     if (moments.featureEnabled) publish.append(featureButton('立即发表一条', () => {

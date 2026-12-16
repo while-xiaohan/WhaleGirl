@@ -407,7 +407,7 @@ function createConsole({ token, whalePort = 8787, controlLauncher = launcherCont
       likeLimit: count(policy.autoLikeMaxPerDay) ?? 0, featureEnabled: publish.featureEnabled === true,
       scheduled: publish.enabled === true, withImage: publish.withImage === true,
       interval: publish.interval, publishLimit: count(publish.maxPerDay) ?? 1,
-      status: cleanText(publish.status, 60), preview: cleanText(publish.preview, 1200),
+      status: cleanText(publish.status, 60), error: cleanText(publish.error, 60), preview: cleanText(publish.preview, 1200),
       latest: momentItems(latest?.snapshot?.items),
     } };
   }
