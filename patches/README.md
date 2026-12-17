@@ -79,3 +79,9 @@ git apply --3way "patches\鲸鲸-朋友圈发表修复.patch"
 - `手机远程控制/server.js` + `public/app.js`：发表状态显示中文状态和失败原因（手机页面展示层，
   重启手机远程控制服务/启动器后才会刷新）。
 - 应用后**重启内核** + **重启桥接** 才生效。
+
+## 点歌翻唱插件修复（data/plugins/breeze-sing）
+
+- `鲸鲸-点歌翻唱插件修复.md`
+  记录两处改动：① 聊天触发词收窄为只认「翻唱 歌名」（原来裸「唱」会把「唱错了」当成点歌《错了》）；② 修复 `deliverReady` 里 `sent is not defined` 导致语音每 10 秒重发。
+  插件在 `data/plugins/`（gitignore），升级不会覆盖它；如果重装/换机，照文档改 flow.json 并重算 flow-grant.json 的 hash 即可。
