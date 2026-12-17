@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
-"""启动/断线后的补回：只补最近、只补一次，不把旧聊天翻出来重发。
+"""启动/断线后的补回：只要还有没回过的未读消息就补，不按时限卡。
 
 设计边界：
+- 判断依据是「没回过的未读消息」：水位（handledAt）之后还有对方发来、
+  鲸鲸没处理过的消息就补，不限多久以前（maxAgeMinutes=0 表示不限）。
+  不再按「只补 12 小时内」卡时间，旧消息只要是漏读/没回的照样补。
 - 私聊默认开启；群聊默认关闭，开启后也只补明确 @/叫她 的消息。
 - 鲸鲸自己的发言不再当「已处理」的标记：断线期间她自己可能发过主动搭话，
   真正没回过的入站消息按水位（handledAt）判断，照样补。
 - 每条补回会落盘 ``data/backlog-reply-state.json``，同一个消息簇只尝试一次；
   正常监听处理过的消息也会写入 handledAt，避免同一条既走实时又走补回。
-- 超过 ``maxAgeMinutes`` 的旧消息不补，避免开机后把几天前的聊天全部翻出来。
+- 没有水位的会话（第一次见/状态被删）仍只补最近 12 小时，避免把旧历史全翻出来。
+- 一簇消息最后一条是表情/图片/语音时只跳过非文本，前面没回的文字照样补回，
+  不再因为末尾是表情把整簇跳过。
 """
 import json
 import os
@@ -188,8 +193,10 @@ class BacklogReplyMixin:
         self._backlog_scanning = True
         attempted = 0
         try:
-            max_age = float(getattr(G, "BACKLOG_MAX_AGE_SEC", 43200) or 43200)
+            # 0 = 不限时：判断依据是「水位之后还有没有没回过的消息」，不再按 12 小时卡。
+            max_age = float(getattr(G, "BACKLOG_MAX_AGE_SEC", 0) or 0)
             min_age = float(getattr(G, "BACKLOG_MIN_AGE_SEC", 45) or 0)
+            first_seen_age = float(getattr(G, "BACKLOG_FIRST_SEEN_AGE_SEC", 43200) or 43200)
             max_chats = max(1, int(getattr(G, "BACKLOG_MAX_CHATS", 4) or 4))
             now = time.time()
             sessions = self.db.get_sessions(limit=60) or []
@@ -203,23 +210,17 @@ class BacklogReplyMixin:
                     continue
                 if float(getattr(self, "dead_chat_until", {}).get(chat, 0) or 0) > now:
                     continue
-                last_ts = float(session.get("last_timestamp") or 0)
-                if last_ts and now - last_ts > max_age:
-                    continue
                 is_group = chat.endswith("@chatroom")
                 if is_group and not bool(getattr(G, "BACKLOG_ALLOW_GROUPS", False)):
                     continue
                 pending, latest, age = self._backlog_pick(chat, session)
                 if not pending or latest is None:
                     continue
-                if age < min_age or age > max_age:
-                    continue
-                # 最后一条不是文本时先不补：图片/语音需要走媒体识别，
-                # 直接当文本补回会把「[图片]」发给内核，反而更糟。
-                if (latest.get("type") or "") != "文本":
-                    continue
+                # 一簇里只取文本合并：末尾是表情/图片/语音时只跳过非文本，
+                # 前面没回的文字照样补回（以前是末尾非文本就整簇跳过）。
                 parts = []
                 ids = []
+                latest_text_ts = 0.0
                 for msg in reversed(pending):
                     if (msg.get("type") or "") != "文本":
                         continue
@@ -230,8 +231,21 @@ class BacklogReplyMixin:
                         continue
                     parts.append(text)
                     ids.append(self._backlog_key(msg))
+                    latest_text_ts = max(latest_text_ts, float(msg.get("create_time") or 0))
                 if not parts:
                     continue
+                text_age = max(0.0, now - latest_text_ts) if latest_text_ts else age
+                if text_age < min_age:
+                    continue
+                # 有水位的老会话：只要有没回的消息就补，不管消息多旧（max_age>0 才按时限截断）。
+                # 没有水位的会话（第一次见/状态被删）：只补 12 小时内的，免得翻出整段旧历史。
+                has_watermark = float(self._backlog_record(chat).get("handledAt") or 0) > 0
+                if has_watermark:
+                    if max_age > 0 and text_age > max_age:
+                        continue
+                elif text_age > first_seen_age:
+                    continue
+                age = text_age
                 merged_text = "\n".join(parts)
                 if is_group and not self._backlog_is_addressed(chat, merged_text):
                     continue
@@ -247,8 +261,8 @@ class BacklogReplyMixin:
                     rec.update({
                         "attemptKey": key,
                         "attemptAt": now,
-                        "handledAt": latest_ts,
-                        "lastInboundAt": max(float(rec.get("lastInboundAt") or 0), latest_ts),
+                        "handledAt": max(latest_ts, latest_text_ts),
+                        "lastInboundAt": max(float(rec.get("lastInboundAt") or 0), latest_ts, latest_text_ts),
                         "result": "queued",
                     })
                     self._backlog_state["updatedAt"] = now

@@ -181,9 +181,10 @@ const FIELDS = {
   'wechat.bgSend.unhideWindow': { type: 'bool' },
   'wechat.pipelineWorkers': { type: 'int', min: 1, max: 16 },
   'wechat.pipelineQueueLimit': { type: 'int', min: 1, max: 32 },
-  // 启动/断线补回：把桥接没启动或监听漏读期间的消息补回一次。
+  // 启动/断线补回：把桥接没启动或监听漏读期间没回过的未读消息补回一次。
   'wechat.backlogReply.enabled': { type: 'bool' },
-  'wechat.backlogReply.maxAgeMinutes': { type: 'int', min: 5, max: 10080 },
+  // 0 = 不限时（只要未读/没回过就补）；>0 才按分钟数截断。
+  'wechat.backlogReply.maxAgeMinutes': { type: 'int', min: 0, max: 10080 },
   'wechat.backlogReply.minAgeSeconds': { type: 'int', min: 15, max: 3600 },
   'wechat.backlogReply.scanEverySeconds': { type: 'int', min: 30, max: 3600 },
   'wechat.backlogReply.startDelaySeconds': { type: 'int', min: 5, max: 300 },

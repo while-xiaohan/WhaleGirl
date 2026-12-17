@@ -56,7 +56,9 @@ def runtime_snapshot(config, environ=None):
     stale = _finite(w.get('staleAfterSec', stale_default), stale_default, positive=True)
     message_settle_ms = max(0, min(10000, as_int(chat.get('messageSettleMs', 1500), 1500)))
     group_max_wait_ms = max(message_settle_ms, min(60000, as_int(chat.get('groupMaxBatchWaitMs', 5000), 5000)))
-    backlog_max_age = max(300, min(604800, as_int(backlog.get('maxAgeMinutes', 720) or 720, 720) * 60))
+    # maxAgeMinutes<=0 表示不限时：只要还有没回过的未读消息就补（不再按 12 小时卡）。
+    raw_backlog_max_age = as_int(backlog.get('maxAgeMinutes', 0), 0)
+    backlog_max_age = 0 if raw_backlog_max_age <= 0 else max(5, min(10080, raw_backlog_max_age)) * 60
     backlog_min_age = max(15, min(3600, as_int(backlog.get('minAgeSeconds', 45) or 45, 45)))
     backlog_scan = max(30, min(3600, as_int(backlog.get('scanEverySeconds', 60) or 60, 60)))
     backlog_start = max(5, min(300, as_int(backlog.get('startDelaySeconds', 20) or 20, 20)))
