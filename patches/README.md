@@ -107,4 +107,7 @@ git apply --3way "patches\鲸鲸-好友申请与加好友.patch"
   搜手机号/微信号只会开搜一搜），能加的只有同群成员；找不到会照实回主人。
 - 只认主人私聊（wxid 绑定）；群聊/别人说这些话不触发。
 - 状态文件 `data/friend-requests.json`（`seen` / `pending`）；删掉等于把旧申请当新申请重问一遍。
+- 读库连接用完就关（`_friend_contacts` / `_friend_read_requests` 都 `finally: con.close()`）。不关会
+  一直占着临时解密库（`%TEMP%\wechatauto_db\...`）的句柄；微信重启后主库一变要重建副本时
+  `os.replace` 报 WinError 5（拒绝访问），轮询就悄悄失效了（2026-12-24 已修）。
 - 排查：`bridge.log` 里搜「好友申请」「好友指令」「群成员加好友」。`[resend]` 那套没动。
