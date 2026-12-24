@@ -85,3 +85,26 @@ git apply --3way "patches\鲸鲸-朋友圈发表修复.patch"
 - `鲸鲸-点歌翻唱插件修复.md`
   记录两处改动：① 聊天触发词收窄为只认「翻唱 歌名」（原来裸「唱」会把「唱错了」当成点歌《错了》）；② 修复 `deliverReady` 里 `sent is not defined` 导致语音每 10 秒重发。
   插件在 `data/plugins/`（gitignore），升级不会覆盖它；如果重装/换机，照文档改 flow.json 并重算 flow-grant.json 的 hash 即可。
+
+## 好友申请提醒/通过 + 群成员加好友（2026-12-24）
+
+```powershell
+cd E:\AI\WhaleGirl
+git apply --check "patches\鲸鲸-好友申请与加好友.patch"
+git apply --3way "patches\鲸鲸-好友申请与加好友.patch"
+```
+
+- 改了什么：新增 `bridge/friend_mixin.py`；`bridge/app.py` 挂 `FriendMixin` + 起 `friend-watch`
+  线程；`bridge/receiver_mixin.py` 的 `flush_chat` 里先过 `friend_try_command(msg)`（命中就不发给
+  鲸鲸服务端）。**全在桥接进程里，内核不用动**；应用后重启桥接才生效。
+- 好友申请：每 20 秒读 `general.db:FMessageTable`（`type_=37`、`is_sender_=0`）的新申请 →
+  记到 `data/friend-requests.json` → 给主人（`persona.master.wxids[0]`）私聊发消息问
+  「要同意吗？回我『通过』」→ 主人回「通过」/「拒绝」（多个可带序号「通过 2」/名字）→
+  通讯录 → 新的朋友 → 点中那条 → 点「通过验证/接受」→ 看条目变「已添加」复核。
+- 加好友：主人私聊说「加好友 名字」→ 在群成员里按昵称/备注找人 →
+  `wechatauto.group_friend.GroupAddFriendOps`（群成员资料卡 → 添加到通讯录，验证消息
+  「我是<persona.name>」）。电脑版微信没有「搜微信号/手机号加好友」的入口（实测 4.2.0.13
+  搜手机号/微信号只会开搜一搜），能加的只有同群成员；找不到会照实回主人。
+- 只认主人私聊（wxid 绑定）；群聊/别人说这些话不触发。
+- 状态文件 `data/friend-requests.json`（`seen` / `pending`）；删掉等于把旧申请当新申请重问一遍。
+- 排查：`bridge.log` 里搜「好友申请」「好友指令」「群成员加好友」。`[resend]` 那套没动。
