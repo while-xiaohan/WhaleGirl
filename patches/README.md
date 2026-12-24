@@ -128,6 +128,14 @@ git apply --3way "patches\鲸鲸-朋友圈评论自动回复.patch"
   `MomentDB.get_interactions`），只看评论（type=2）、跳过自己的和已删的、只认自己的动态
   （feed_id 是有符号 int64，转无符号就是 `SnsTimeLine` 的 `<id>`）。`local_id` 记在
   `data/moment-comments.json` 的 `seen`；**第一次运行（状态文件不存在/为空）把已有记录全部记已见，不追旧账**。
-- 回复：新评论 → `POST /api/moments/reply-draft` 让模型按鲸鲸语气写一句 → 走和聊天互动同一条
-  `moments_actions.perform(..., 'reply', ...)`（打开朋友圈 → OCR 找评论行 → 点开 → 输入 → 发送）。
+- 回复：新评论 → `POST /api/moments/reply-draft` 让模型按鲸鲸语气写一句 → 交 `bridge/moment_reply_bell.py`
+  的 `reply_to_comment()`。**2026-12-25 改版**：不再用 `moments_actions.perform(..., 'reply', ...)`
+  （4.2.0.13 上一直报「未能定位评论区控件」）。现在走：点「发现」→「朋友圈」→ 工具栏铃铛「消息」→
+  弹层里匹配评论者那条 → 「详情」页滚到底 → 找评论者名字行（含「量为零」，OCR 常认成「量为零℃」）→
+  点它正下方的评论正文行 → 回复框出现后 Ctrl+V 粘文案 → 点「发送」→ 回读数据库确认
+  （`send_unverified` = 点了发送但库里没见到）。全程固定坐标 + 截图 OCR（子进程 2 倍放大），不依赖 UIA。
+- 踩过的坑（改动处有注释，别再踩）：**千万别给微信主窗发 ESC**（会把主窗藏到托盘，之后点击全落空）；
+  点铃铛前 / 点评论前 / Ctrl+V 前要先 `_ensure_foreground`（前台常被豆包等窗口抢走）；
+  弹层开着时不要判前台（XPopover 是另一个顶层窗）；OCR 要放子进程（同进程 import 过 uiautomation 会卡死）；
+  OCR 统一 2 倍放大，坐标除回 2。
 - 排查：日志搜「朋友圈评论」；状态文件 `data/moment-comments.json`（seen / attempted）。

@@ -65,6 +65,9 @@ class MomentCommentMixin:
         """扫一遍朋友圈互动通知：有新评论就回。返回处理了几条。"""
         import engine as G
         st = self._moment_comment_load()
+        # 暂停开关：调试期间（流程在桥接里还不稳、会把微信点乱）置 paused=true 就整段跳过。
+        if st.get('paused'):
+            return 0
         seen = st['seen']
         try:
             from wechatauto import MomentDB
@@ -99,6 +102,18 @@ class MomentCommentMixin:
             if me and str(it.get('from_username') or '') == me:
                 continue                           # 自己回的评论不处理
             fresh.append(it)
+        # 同一个人连发几条内容一模一样的评论（比如测试时连点几下）：只回最新那条，
+        # 其余的同组评论算已处理，避免一次回复刷出好几条重复内容。
+        if len(fresh) > 1:
+            newest = {}
+            for it in fresh:
+                key = (str(it.get('feed_id') or ''), str(it.get('from_username') or ''),
+                       str(it.get('content') or ''))
+                prev = newest.get(key)
+                if prev is None or int(it.get('local_id') or 0) > int(prev.get('local_id') or 0):
+                    newest[key] = it
+            keep = set(id(v) for v in newest.values())
+            fresh = [it for it in fresh if id(it) in keep]
         if changed and not fresh:
             self._moment_comment_save(st)
         if not fresh:
@@ -162,10 +177,11 @@ class MomentCommentMixin:
             G.log('朋友圈评论：没拿到回复文案，先不回（comment=%s）' % G.safe_id(str(lid)))
             return False
 
-        # 2) 和聊天里的「朋友圈互动」同一条路：perform(..., 'reply', ...)
-        query = {'publisher': publisher, 'keyword': keyword,
-                 'replyTo': reply_to, 'content': draft}
-        outcome = self._moment_comment_perform(query)
+        # 2) 走铃铛「消息」→ 详情页 → 点评论 → 粘贴 → 发送（坐标 + OCR，不依赖 UIA）
+        outcome = self._moment_comment_perform_bell(reply_to, draft)
+        if outcome is True:
+            if not self._moment_comment_verify_reply(md, draft):
+                outcome = 'send_unverified'
         G.log('朋友圈评论：%s 的评论「%s」→ %s（%s）' % (
             from_name, G.safe_text(comment[:40]),
             '已回' if outcome is True else ('失败:%s' % outcome), G.safe_text(draft[:40])))
@@ -265,20 +281,45 @@ class MomentCommentMixin:
         except Exception:
             pass
 
-    def _moment_comment_perform(self, query):
+    def _moment_comment_perform_bell(self, reply_to, draft):
+        """走铃铛「消息」→ 详情页 → 点评论 → 粘贴 → 发送（坐标 + OCR，不依赖 UIA）。
+
+        为什么不用 moments_actions.perform(..., 'reply', ...)：wechatauto 的
+        ReplyComment 在 4.2.0.13 返回「未能定位评论区控件」；而且微信 4.2 的 UIA
+        控件树会反复退化成 Qt 空壳，长驻轮询撑不到它。详见 moment_reply_bell.py。
+        """
         import engine as G
         try:
-            from moments_actions import perform
-            from wechatauto import WeChat
-            self._moment_comment_relax_next_check()
+            from moment_reply_bell import reply_to_comment as _bell_reply
             with self.send_lock:
                 if self.foreground_is_fullscreen() or (not self.account_send_allowed('朋友圈')):
                     return 'blocked'
                 with self.gui_lock:
                     if self.gui is None:
-                        return 'no_gui'
+                        # 桥接平时只在发消息时才建 gui；轮询触发时可能还没有，这里补建
+                        try:
+                            self.gui = self.new_window_driver()
+                        except Exception as e:
+                            G.log('朋友圈评论：创建窗口驱动失败 %r' % (e,))
+                            return 'no_gui'
                     self.bind_gui_window(self.gui)
-                    return perform(WeChat(gui=self.gui, db=self.db).Moment, 'reply', query, log=G.log)
+                    return _bell_reply(self.gui, commenter=reply_to, content=draft, log=G.log)
         except Exception as e:
             G.log('朋友圈评论：回复执行异常 %r' % (e,))
             return 'error'
+
+    def _moment_comment_verify_reply(self, md, draft):
+        """发出后重新读数据库确认：我的动态评论里出现了这句回复。"""
+        key = (draft or '').strip()[:8]
+        if not key:
+            return True
+        for _ in range(4):
+            try:
+                for m in (md.get_my_moments(limit=5) or []):
+                    for c in (m.get('comments') or []):
+                        if key in str(c.get('content') or ''):
+                            return True
+            except Exception:
+                pass
+            time.sleep(0.8)
+        return False
