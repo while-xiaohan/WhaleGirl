@@ -190,11 +190,87 @@ class MomentCommentMixin:
             return ''
         return str((data or {}).get('text') or '').strip()
 
+    def _moment_comment_relax_next_check(self):
+        """放宽「下一条必须是别人发的动态」的判据（wechatauto 1.3.0.2）。
+
+        原判据 _has_next_moment_below 把「发布者与目标相同」的 cell 一律跳过。
+        鲸鲸自己连着发几条动态时（自己→自己），评论区下面永远是自己的动态，
+        它就永远认为没滚到位：8 屏循环 + OCR 一次都不做，跑 2 分多钟后失败
+        （2026-12-24 00:01 实测：定位=found → 2m48s 后 interaction_failed）。
+        这里只在桥接进程里换掉这个判断：只排除「目标这条自己」（名字完全相同），
+        同作者的下一条也算到位。
+        """
+        try:
+            from wechatauto import moment as wm
+        except Exception:
+            return
+        M = getattr(wm, 'Moment', None)
+        if M is None or getattr(M._has_next_moment_below, '_whale_relaxed', False):
+            return
+        orig = M._has_next_moment_below
+
+        def relaxed(self, item, below_top):
+            parent = None
+            try:
+                parent = item.control.GetParentControl()
+            except Exception:
+                parent = None
+            if parent is None:
+                try:
+                    parent = item.control.GetParent()
+                except Exception:
+                    parent = None
+            if parent is None:
+                return False
+            vp = self._parent_list_box(item)
+            vp_bottom = vp[3] if vp is not None else None
+            try:
+                sibs = parent.GetChildren()
+            except Exception:
+                return False
+            try:
+                target_name = (item.control.Name or '').strip()
+            except Exception:
+                target_name = ''
+            best_top = None
+            for sib in sibs:
+                try:
+                    ctype = sib.ControlTypeName or ''
+                except Exception:
+                    ctype = ''
+                if 'List' in ctype and 'Item' in ctype:
+                    cell_name = sib.Name or ''
+                    if not M._is_moment_cell_name(cell_name):
+                        continue
+                    try:
+                        br = sib.BoundingRectangle
+                    except Exception:
+                        continue
+                    if br.top < below_top - 5:
+                        continue
+                    if target_name and cell_name.strip() == target_name:
+                        continue  # 只排除目标这一条自己；同作者的下一条也算「下一条」
+                    if best_top is None or br.top < best_top:
+                        best_top = br.top
+            if best_top is None:
+                return False
+            if vp_bottom is not None and best_top > vp_bottom + 8:
+                return False
+            return True
+
+        relaxed._whale_relaxed = True
+        M._has_next_moment_below = relaxed
+        try:
+            orig._whale_relaxed = False
+        except Exception:
+            pass
+
     def _moment_comment_perform(self, query):
         import engine as G
         try:
             from moments_actions import perform
             from wechatauto import WeChat
+            self._moment_comment_relax_next_check()
             with self.send_lock:
                 if self.foreground_is_fullscreen() or (not self.account_send_allowed('朋友圈')):
                     return 'blocked'

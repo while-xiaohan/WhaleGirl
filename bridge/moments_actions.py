@@ -265,5 +265,12 @@ def perform(moment, action, query, log=None):
     if _success(resp):
         trace('朋友圈互动：%s 结果=ok' % action)
         return True
-    trace('朋友圈互动：%s 结果=failed' % action)
+    try:
+        if isinstance(resp, dict):
+            _why = str(resp.get('message') or '')[:120]
+        else:
+            _why = str(getattr(resp, 'message', '') or '')[:120]
+    except Exception:
+        _why = ''
+    trace('朋友圈互动：%s 结果=failed %s' % (action, _why))
     return note(_failure_code(action))
