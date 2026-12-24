@@ -122,6 +122,12 @@ module.exports = function register(router) {
     const waitMs = body.waitMs === undefined ? 20000 : (Number.isFinite(raw) ? raw : 0);
     return json(res, 200, await runtime.moments.actionWait(body, waitMs));
   });
+  // 桥接轮询到朋友圈新评论时来拿一句回复文案（只用模型写文案，不执行任何界面操作）。
+  router.post('/api/moments/reply-draft', async (runtime, req, res) => {
+    bridge(runtime, req);
+    const body = await readBody(req) || {};
+    return json(res, 200, await runtime.moments.draftCommentReply(body));
+  });
   router.get('/api/moments/result', (runtime, req, res, info) => {
     local(req);
     return json(res, 200, runtime.moments.result(info.url.searchParams.get('id')));

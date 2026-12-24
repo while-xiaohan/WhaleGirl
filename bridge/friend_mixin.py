@@ -180,7 +180,7 @@ class FriendMixin:
 
     # ------------------------------------------------------------------ 轮询
     def friend_watch(self):
-        """好友申请轮询线程：每 20 秒扫一次 FMessageTable。"""
+        """好友申请 + 朋友圈评论 轮询线程：每 20 秒同一拍扫一次。"""
         G.time.sleep(12)
         first = True
         while True:
@@ -193,6 +193,11 @@ class FriendMixin:
                     first = False
             except Exception as e:
                 G.log_throttled('friend-poll-fail', '好友申请轮询异常：%r' % (e,), ttl=300)
+            # 朋友圈评论也搭这一拍：读 sns.db 的互动通知，有新评论就让鲸鲸去回。
+            try:
+                self.moment_comment_poll_once()
+            except Exception as e:
+                G.log_throttled('moment-comment-poll-fail', '朋友圈评论轮询异常：%r' % (e,), ttl=300)
             G.time.sleep(20)
 
     def friend_poll_once(self):

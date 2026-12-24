@@ -13,9 +13,10 @@ from loop_mixin import LoopMixin
 from backlog_mixin import BacklogReplyMixin
 from resend_mixin import ResendMixin
 from friend_mixin import FriendMixin
+from moment_comment_mixin import MomentCommentMixin
 
 
-class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin, ResendMixin, FriendMixin):
+class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin, ResendMixin, FriendMixin, MomentCommentMixin):
 
     def start(self):
         G.boot('进入 main()')
