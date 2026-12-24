@@ -12,9 +12,10 @@ from receiver_mixin import ReceiverMixin
 from loop_mixin import LoopMixin
 from backlog_mixin import BacklogReplyMixin
 from resend_mixin import ResendMixin
+from friend_mixin import FriendMixin
 
 
-class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin, ResendMixin):
+class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceMixin, ReceiverMixin, LoopMixin, BacklogReplyMixin, ResendMixin, FriendMixin):
 
     def start(self):
         G.boot('进入 main()')
@@ -305,6 +306,8 @@ class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceM
         G.threading.Thread(target=self.backlog_watch, daemon=True, name='backlog-reply').start()
         # 回复生成成功、但没送进微信的那部分，由这条线程补发（落盘、跨重启）。
         G.threading.Thread(target=self.resend_watch, daemon=True, name='resend-reply').start()
+        # 好友申请：轮询 general.db:FMessageTable，新申请 → 问主人 → 主人回「通过」就走 UI 通过。
+        G.threading.Thread(target=self.friend_watch, daemon=True, name='friend-watch').start()
         self.BATTERY_SENT = {'done': False}
         self._UIA_READY = {'ts': 0.0, 'ok': None, 'msg': '', 'res': None}
         G.threading.Thread(target=self.config_watch, daemon=True).start()
