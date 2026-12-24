@@ -111,3 +111,23 @@ git apply --3way "patches\鲸鲸-好友申请与加好友.patch"
   一直占着临时解密库（`%TEMP%\wechatauto_db\...`）的句柄；微信重启后主库一变要重建副本时
   `os.replace` 报 WinError 5（拒绝访问），轮询就悄悄失效了（2026-12-24 已修）。
 - 排查：`bridge.log` 里搜「好友申请」「好友指令」「群成员加好友」。`[resend]` 那套没动。
+
+## 朋友圈评论自动回复（2026-12-24）
+
+```powershell
+cd E:\AI\WhaleGirl
+git apply --check "patches\鲸鲸-朋友圈评论自动回复.patch"
+git apply --3way "patches\鲸鲸-朋友圈评论自动回复.patch"
+```
+
+- 改了什么：新增 `bridge/moment_comment_mixin.py`；`bridge/app.py` 挂 `MomentCommentMixin`；
+  `bridge/friend_mixin.py` 的 `friend_watch` 每 20 秒同一拍多调一次 `moment_comment_poll_once()`
+  （好友申请和朋友圈评论共用一条轮询线程）。内核加了 `POST /api/moments/reply-draft`（桥接 token），
+  用模型写一句回复文案；`src/services/moments.js` 加 `draftCommentReply()`。**应用后重启内核 + 桥接才生效。**
+- 检测：读 `sns.db` 的 `SnsMessage_tmp3`（别人给鲸鲸朋友圈的点赞/评论通知，
+  `MomentDB.get_interactions`），只看评论（type=2）、跳过自己的和已删的、只认自己的动态
+  （feed_id 是有符号 int64，转无符号就是 `SnsTimeLine` 的 `<id>`）。`local_id` 记在
+  `data/moment-comments.json` 的 `seen`；**第一次运行（状态文件不存在/为空）把已有记录全部记已见，不追旧账**。
+- 回复：新评论 → `POST /api/moments/reply-draft` 让模型按鲸鲸语气写一句 → 走和聊天互动同一条
+  `moments_actions.perform(..., 'reply', ...)`（打开朋友圈 → OCR 找评论行 → 点开 → 输入 → 发送）。
+- 排查：日志搜「朋友圈评论」；状态文件 `data/moment-comments.json`（seen / attempted）。
