@@ -108,6 +108,7 @@ class FriendMixin:
     def _friend_contacts(self):
         """当前通讯录里的 wxid 集合（已加上的人）。"""
         out = set()
+        con = None
         try:
             con = self._friend_open(r'contact\contact.db')
             cur = con.cursor()
@@ -119,11 +120,20 @@ class FriendMixin:
                     pass
         except Exception as e:
             G.log_throttled('friend-contacts-fail', '好友申请：读通讯录失败 type=%s' % type(e).__name__, ttl=600)
+        finally:
+            # 必须关：sqlite 连接会一直占着解密副本的句柄，库一变（微信 checkpoint）
+            # 重建时 os.replace 就会 WinError 5，轮询悄悄失效。
+            try:
+                if con is not None:
+                    con.close()
+            except Exception:
+                pass
         return out
 
     def _friend_read_requests(self):
         """general.db:FMessageTable 里的好友申请（含自己发出的）。"""
         rows = []
+        con = None
         try:
             con = self._friend_open(r'general\general.db')
             cur = con.cursor()
@@ -146,6 +156,12 @@ class FriendMixin:
             except Exception:
                 pass
             G.log_throttled('friend-fmsg-fail', '好友申请：读好友申请表失败 type=%s %s%s' % (type(e).__name__, repr(e), detail), ttl=600)
+        finally:
+            try:
+                if con is not None:
+                    con.close()
+            except Exception:
+                pass
         return rows
 
     def _friend_name_of(self, username, content=''):
