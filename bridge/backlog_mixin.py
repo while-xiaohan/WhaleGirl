@@ -11,8 +11,8 @@
 - 每条补回会落盘 ``data/backlog-reply-state.json``，同一个消息簇只尝试一次；
   正常监听处理过的消息也会写入 handledAt，避免同一条既走实时又走补回。
 - 没有水位的会话（第一次见/状态被删）仍只补最近 12 小时，避免把旧历史全翻出来。
-- 一簇消息最后一条是表情/图片/语音时只跳过非文本，前面没回的文字照样补回，
-  不再因为末尾是表情把整簇跳过。
+- 不只看文本：未读里的语音（先转文字）、图片（先看图）、表情包（先识图）也补，
+  和实时链路一样先转成文字描述再交给模型。
 """
 import json
 import os
@@ -125,6 +125,51 @@ class BacklogReplyMixin:
             content = G._GROUP_SENDER_PREFIX_RE.sub("", content, count=1).strip()
         return content
 
+    def _backlog_media_text(self, chat, msg):
+        """未读的语音/图片/表情也补：和实时链路一样先把媒体转成文字描述。"""
+        import engine as G
+        mtype = msg.get("type") or ""
+        m = dict(msg)
+        m["username"] = chat
+        try:
+            from receiver_mixin import run_media_with_timeout
+        except Exception:
+            run_media_with_timeout = None
+
+        def _run(fn, kind):
+            if run_media_with_timeout is not None:
+                return run_media_with_timeout(fn, kind, m, G.log) or ""
+            try:
+                return fn() or ""
+            except Exception:
+                return ""
+
+        try:
+            if mtype == "语音":
+                said = _run(lambda: self.transcribe_voice(m), "语音")
+                if said:
+                    return "（一条语音，转成文字是：%s）" % said
+                return ("（对方发了一条语音，但这边没能把语音转成文字、听不到内容。"
+                        "不要编造对方说了什么；自然地回一句，比如「没听清，你再说一遍」"
+                        "或者让对方打成文字）")
+            if mtype == "图片":
+                desc = _run(lambda: self.describe_image(m), "图片")
+                if desc:
+                    return "（对方发了一张图片，图里是：%s）" % desc
+                return ("（对方发了一张图片，但这边没取到、也看不清。"
+                        "不要编造图里的内容；可以自然地回一句，比如问对方图怎么了、"
+                        "或让对方再发一次 / 说说图里是什么）")
+            if mtype in ("表情", "动画表情"):
+                desc = _run(lambda: self.describe_emoji(m), "表情")
+                if desc:
+                    return "（对方发了一个表情包，画面是：%s）" % desc
+                return ""
+        except Exception as exc:
+            G.log_throttled("backlog-media:%s:%s" % (mtype, chat),
+                            "补回媒体识别失败：%s %r" % (mtype, exc), ttl=300)
+            return ""
+        return ""
+
     def _backlog_is_system(self, chat, msg):
         try:
             text = self._backlog_text(msg, chat)
@@ -216,17 +261,21 @@ class BacklogReplyMixin:
                 pending, latest, age = self._backlog_pick(chat, session)
                 if not pending or latest is None:
                     continue
-                # 一簇里只取文本合并：末尾是表情/图片/语音时只跳过非文本，
-                # 前面没回的文字照样补回（以前是末尾非文本就整簇跳过）。
+                # 未读的都补：文本照旧合并；语音/图片/表情先转成文字描述再一起合并
+                # （以前只补文本，一条未读语音就永远没反应）。
                 parts = []
                 ids = []
                 latest_text_ts = 0.0
                 for msg in reversed(pending):
-                    if (msg.get("type") or "") != "文本":
+                    mtype = (msg.get("type") or "")
+                    if mtype not in ("文本", "语音", "图片", "表情", "动画表情"):
                         continue
                     if self._backlog_is_system(chat, msg):
                         continue
-                    text = self._backlog_text(msg, chat)
+                    if mtype == "文本":
+                        text = self._backlog_text(msg, chat)
+                    else:
+                        text = self._backlog_media_text(chat, msg)
                     if not text:
                         continue
                     parts.append(text)
