@@ -38,3 +38,10 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 需要 winrt 3.2.1 分包：Windows.Storage.Streams / Devices.Enumeration / Media.Devices / Foundation / Foundation.Collections / Media.Playback
 - 启动器玻璃效果：4.6.4 Flutter 版只把 surfaceOpacity 用在卡片上，侧栏 bgNav(90%)/顶栏 bgTop(95%)/边框等是写死不透明的 → 已直接把 app.so 里深色主题的颜色字符串常量改成 4.2.1 玻璃公式在 surfaceOpacity=0 时的 alpha：bgNav #E6080C12→#66080C12(40%)、bgTop/bgFoot #F20C121A→#8C0C121A(55%)、cardBorder #FF243140→#2E243140(18%)、line #FF202B38→#33202B38(20%)、lineSoft #FF1A2430→#291A2430(16%)、chipBg #FF121A24→#26121A24(15%)、ghostHover #FF1B2634→#331B2634(20%)、hover/topButtonHover/surface3 #FF1A2431→#1A1A2431(10%)、fieldBorder #FF2A3748→#8C2A3748(55%)、scrollThumb #FF35465A→#4035465A(25%)、accentSoft/accentDim #FF1A2A47→#2E1A2A47(18%)。原文件备份 launcher_runtime/app.so.bak-original；这组 alpha 是静态值（不随 surfaceOpacity 滑条变化），换官方启动器后需要重打
 - 旧版 4.2.1 配色：4.2.1 的暖橙强调色（#F2A56D，截图实测）来自壁纸莫奈取色，4.6.4 Flutter 版没有实现 monet；已在 data/launcher-ui.json 设 accentColor=#F2A56D（备份 launcher-ui.json.bak-before-oldlook），并把 app.so 里 accentDim/accentSoft 底色 #2E1A2A47→#2EF2A56D（18% 橙），菜单选中/复选框/logo 底色回到旧版橙色
+
+## 4.6.4 启动器「4.2.1 旧版观感」的正式做法（源码级，CI 重编）
+不经 app.so 手改：改动在 launcher_flutter 源码里（分支 upgrade-4.6.4）——
+- launcher_tokens.dart：dark 调色板写死 4.2.1 观感（accent 暖橙 #F2A56D、accentDim/Soft #2EF2A56D、bgNav #661A1411、bgTop/bgFoot #8C1B1512、暖色 backdropTint #AD1A1411、cardBorder/line/lineSoft/chipBg/ghostHover/hover/fieldBorder/scrollThumb 按 4.2.1 玻璃公式 alpha）
+- launcher_shell.dart：_TopBar logo 改蓝色渐变 [0xFF6E95FC,0xFF4B8BEB]+白鲸图标；_NavItem 选中=橙字(accent)+左侧橙条(4x20)+无右圆点；_Sidebar 右缘 LinearGradient 渐隐（stops 0/0.88/1）并去掉它与内容之间的 1px 分界线
+- 重建：git tag -f windows-v4.6.4 HEAD && git push -f github refs/tags/windows-v4.6.4 → GitHub Actions build.yml（runner 自带 Flutter 3.50.2）→ 下载 artifact WhaleLauncher-Flutter-win-x64 → 覆盖 WhaleLauncher.exe/相关dll/launcher_runtime/{app.so,icudtl.dat,flutter_assets} → 再跑 patch 字体鲸尾字形脚本
+- 官方外观设置（data/launcher-ui.json：accentColor/backdropOpacity/surfaceOpacity 等）仍沿用，更新不丢；注意 4.6.4 Flutter 的 monet(莫奈取色)/textHalo(文字描边) 是空开关，代码没读
