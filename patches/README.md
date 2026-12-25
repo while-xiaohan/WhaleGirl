@@ -20,6 +20,7 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 朋友圈发表修复（草稿容错解析+重试3次；菜单被抢焦点重试）：src/services/momentsPublisher.js、bridge/moments_publish.py
 - 朋友圈手动互动修复（点赞只需发布者昵称、发布者名字解析、别名表、忙时排队 actionWait）：bridge/moments_actions.py、src/services/moments.js、src/http/routes/moments.js
 - 窗口/发送/语音（发完还原窗口状态、后台发送通道不被连坐等）：bridge/window_mixin.py、sender_mixin.py、receiver_mixin.py、runtime_config.py
+- 自动切麦（发语音时把系统默认录音切到 CABLE Output 虚拟声卡，发完立刻还回真实麦克风；空闲看门狗兜底；启动先还真实麦）：bridge/voice_mixin.py（_switch_mic / prepare 置前 + 切麦 / finally 还原窗口状态 + 还麦 / voice_test_loop 兜底）、tools/切换录音设备.ps1、tools/音频设备/*.bat
 - 天气查询兜底：src/adapters/search/weather.js
 - 记忆同步事件化（启动/关闭/掉线 → whale-memory 仓库）：src/services/whaleMemorySync.js + server.js 钩子
 
@@ -28,7 +29,8 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 聊天点名朋友圈点赞/评论 → 4.6.4 内置宿主工具 moments_interact；旧的 src/core/momentsCommand.js 不再需要
 - 朋友圈发表 OCR 的 BitmapDecoder 卡死 → 官方已改 winrt + 内存流（moments_ocr.py）
 - 搜索旧「关键词猜意图+城市兜底」→ 官方路由器重写取代
-- 语音发送重试/切麦 → 官方重写了语音链路（voice_worker 等）
+- 语音发送重试 → 官方重写了语音链路（voice_worker 等）并自带「窗口或会话已变化」错误串；4.6.4 官方语音链路里**没有**自动切麦和发完还原窗口状态，已在 bridge/voice_mixin.py 重新接回（见上）
+- 启动器左上角图标：4.6.4 Flutter 版默认画的是 Material「waves」波浪线，已改成 4.2.1 旧版的鲸尾图形（改的是运行时字体 launcher_runtime/flutter_assets/fonts/MaterialIcons-Regular.otf 里 waves_rounded(0xF02A8) 字形，原文件备份 MaterialIcons-Regular.otf.bak-original；升级官方启动器后需要重做，脚本在 %TEMP% 的 patch_font2.py 思路：fontTools T2CharStringPen 按旧 WPF path 重画该字形）
 
 ## 运行时注意
 
