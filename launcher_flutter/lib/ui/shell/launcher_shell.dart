@@ -443,10 +443,15 @@ class _TopBar extends StatelessWidget {
                         decoration: BoxDecoration(
                           borderRadius:
                               BorderRadius.circular(chrome.radius(11)),
-                          color: colors.accent,
+                          // 4.2.1 旧版观感：蓝色渐变方块（不跟主题强调色走）
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: <Color>[Color(0xFF6E95FC), Color(0xFF4B8BEB)],
+                          ),
                         ),
                         child: Icon(_brandIcon(chrome.topBarBrandIcon),
-                            color: colors.bg,
+                            color: Colors.white,
                             size: chrome.font('icon', 22, 'size')),
                       ),
                       const SizedBox(width: 11),
@@ -789,7 +794,19 @@ class _Sidebar extends StatelessWidget {
     const groups = <String>['工作台', '连接', '系统'];
     return Container(
       width: width,
-      color: colors.bgNav,
+      // 4.2.1 旧版观感：侧栏底色往右柔和淡出，和壁纸衔接不留生硬分界线
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: <Color>[
+            colors.bgNav,
+            colors.bgNav,
+            colors.bgNav.withValues(alpha: 0),
+          ],
+          stops: const <double>[0, 0.88, 1],
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -946,7 +963,29 @@ class _NavItem extends StatelessWidget {
                   : dense
                       ? 38
                       : 42,
-              child: Padding(
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: <Widget>[
+                  // 4.2.1 旧版观感：选中项左侧一条强调色竖条
+                  if (selected &&
+                      !compact &&
+                      chrome.navigationStyle != 'underline')
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: Container(
+                          width: 4,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color: colors.accent,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Padding(
                 padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 11),
                 child: Row(
                   mainAxisAlignment: compact
@@ -967,7 +1006,7 @@ class _NavItem extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: selected ? colors.text : colors.text2,
+                            color: selected ? colors.accent : colors.text2,
                             fontSize: LauncherTheme.of(context).tokens.font(
                                 'navigation', LauncherTokens.body, 'size'),
                             fontWeight: selected
@@ -982,15 +1021,11 @@ class _NavItem extends StatelessWidget {
                       ),
                       if (selected && chrome.navigationStyle == 'underline')
                         Container(width: 3, height: 22, color: colors.accent),
-                      if (selected && chrome.navigationStyle != 'underline')
-                        Container(
-                            width: 5,
-                            height: 5,
-                            decoration: BoxDecoration(
-                                color: colors.accent, shape: BoxShape.circle)),
                     ],
                   ],
                 ),
+                  ),
+                ],
               ),
             ),
           ),
