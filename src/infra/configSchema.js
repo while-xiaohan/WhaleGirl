@@ -195,6 +195,15 @@ const FIELDS = {
   // 插件页免责声明阅读确认：与配置共用一份来源；哈希对应当前内嵌免责声明正文。
   'plugins.disclaimer.acknowledged': { type: 'bool' },
   'plugins.disclaimer.documentHash': { type: 'string', maxLen: 64 },
+  // 启动/断线补回：把桥接没启动或监听漏读期间没回过的未读消息补回一次。
+  'wechat.backlogReply.enabled': { type: 'bool' },
+  // 0 = 不限时（只要未读/没回过就补）；>0 才按分钟数截断。
+  'wechat.backlogReply.maxAgeMinutes': { type: 'int', min: 0, max: 10080 },
+  'wechat.backlogReply.minAgeSeconds': { type: 'int', min: 15, max: 3600 },
+  'wechat.backlogReply.scanEverySeconds': { type: 'int', min: 30, max: 3600 },
+  'wechat.backlogReply.startDelaySeconds': { type: 'int', min: 5, max: 300 },
+  'wechat.backlogReply.maxChatsPerScan': { type: 'int', min: 1, max: 20 },
+  'wechat.backlogReply.allowGroups': { type: 'bool' },
 };
 
 function describe(expected) {

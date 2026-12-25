@@ -39,6 +39,7 @@ def runtime_snapshot(config, environ=None):
     chat = _section(config, 'chat')
     care = _section(config, 'care')
     idle = _section(config, 'groupIdle')
+    backlog = _section(w, 'backlogReply')
     voice = _section(config, 'voice')
     persona = _section(config, 'persona')
     _section(config, 'server')
@@ -56,6 +57,13 @@ def runtime_snapshot(config, environ=None):
     stale = _finite(w.get('staleAfterSec', stale_default), stale_default, positive=True)
     message_settle_ms = max(0, min(10000, as_int(chat.get('messageSettleMs', 1500), 1500)))
     group_max_wait_ms = max(message_settle_ms, min(60000, as_int(chat.get('groupMaxBatchWaitMs', 5000), 5000)))
+    # maxAgeMinutes<=0 表示不限时：只要还有没回过的未读消息就补（不再按 12 小时卡）。
+    raw_backlog_max_age = as_int(backlog.get('maxAgeMinutes', 0), 0)
+    backlog_max_age = 0 if raw_backlog_max_age <= 0 else max(5, min(10080, raw_backlog_max_age)) * 60
+    backlog_min_age = max(15, min(3600, as_int(backlog.get('minAgeSeconds', 45) or 45, 45)))
+    backlog_scan = max(30, min(3600, as_int(backlog.get('scanEverySeconds', 60) or 60, 60)))
+    backlog_start = max(5, min(300, as_int(backlog.get('startDelaySeconds', 20) or 20, 20)))
+    backlog_chats = max(1, min(20, as_int(backlog.get('maxChatsPerScan', 4) or 4, 4)))
     wxids = master.get('wxids') or []
     if not isinstance(wxids, list):
         raise ValueError('persona.master.wxids 必须是数组')
@@ -87,10 +95,21 @@ def runtime_snapshot(config, environ=None):
         'STALE_AFTER': stale, 'LOG_LEVEL': level if level in ('debug', 'info', 'error') else 'info',
         'MESSAGE_SETTLE_MS': message_settle_ms, 'GROUP_MAX_BATCH_WAIT_MS': group_max_wait_ms,
         'KEYBOARD_FALLBACK': as_bool(w.get('keyboardFallback', True), True),
-        'BACKGROUND_SEND': not moments_foreground and as_bool(w.get('backgroundSend', True), True),
+        # 2026-12-15：朋友圈发表总开关曾经顺手把 BACKGROUND_SEND 关掉，于是
+        # 只要「朋友圈发表」开着，所有聊天回复都改走抢前台通道；用户在用豆包/
+        # 浏览器时前台锁拒绝，整条回复就发不出去（下午 17:09、19:42 那几条就是这么丢的）。
+        # 发表本身跑在独立进程里、自己会核验前台，不该拿全局开关惩罚普通回复。
+        'BACKGROUND_SEND': as_bool(w.get('backgroundSend', True), True),
         'IMAGE_FETCH_MODE': 'window' if w.get('imageFetchMode') == 'window' else 'clear',
         'MOMENTS_FORCE_FOREGROUND': moments_foreground,
         'BG_SEND': parse_bg_send(w), 'PIPELINE_WORKERS': workers,
+        'BACKLOG_REPLY_ENABLED': as_bool(backlog.get('enabled', True), True),
+        'BACKLOG_MAX_AGE_SEC': float(backlog_max_age),
+        'BACKLOG_MIN_AGE_SEC': float(backlog_min_age),
+        'BACKLOG_SCAN_EVERY_SEC': backlog_scan,
+        'BACKLOG_START_DELAY_SEC': backlog_start,
+        'BACKLOG_MAX_CHATS': backlog_chats,
+        'BACKLOG_ALLOW_GROUPS': as_bool(backlog.get('allowGroups', False), False),
         'PIPELINE_QUEUE_LIMIT': max(1, min(32, as_int(w.get('pipelineQueueLimit', 8) or 8, 8))),
         'ACCOUNT_GUARD': as_bool(w.get('accountGuard', True), True),
         'WINDOW_HWND': as_int(w.get('windowHwnd'), 0),

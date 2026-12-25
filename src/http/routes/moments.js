@@ -120,7 +120,21 @@ module.exports = function register(router) {
   });
   router.post('/api/moments/action', async (runtime, req, res) => {
     local(req);
-    return json(res, 200, await hostCall(runtime, 'moments.action@1', await readBody(req)));
+    const body = await readBody(req) || {};
+    // 启动器按钮和聊天指令都是人在等结果：前面有读取/发表任务时先排队等一会儿，
+    // 而不是立刻回「已有任务，请稍候」。自动点赞走服务内部的 action()，不受影响。
+    const raw = Number(body.waitMs);
+    const waitMs = body.waitMs === undefined ? 20000 : (Number.isFinite(raw) ? raw : 0);
+    if (typeof runtime.moments?.actionWait === 'function' && waitMs > 0) {
+      return json(res, 200, await runtime.moments.actionWait(body, waitMs));
+    }
+    return json(res, 200, await hostCall(runtime, 'moments.action@1', body));
+  });
+  // 桥接轮询到朋友圈新评论时来拿一句回复文案（只用模型写文案，不执行任何界面操作）。
+  router.post('/api/moments/reply-draft', async (runtime, req, res) => {
+    bridge(runtime, req);
+    const body = await readBody(req) || {};
+    return json(res, 200, await runtime.moments.draftCommentReply(body));
   });
   router.get('/api/moments/result', async (runtime, req, res, info) => {
     local(req);

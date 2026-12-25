@@ -384,6 +384,7 @@ async function main() {
   }
   printBanner(instance.runtime, instance.url);
   instance.runtime.logger.info(`服务已启动 ${instance.url || '本地 IPC'}，模式=${instance.runtime.llm.isMock ? '演示' : '真实 API'}`);
+  try { require('./src/services/whaleMemorySync').install(instance.runtime); } catch (err) { console.error('[memory-sync] install failed:', err && err.message); }
 
   let stopping = false;
   let mustExit = false;
@@ -392,6 +393,8 @@ async function main() {
     if (allowRetry !== true) mustExit = true;
     if (stopping) return;
     stopping = true;
+    // 记忆仓库：关闭前把鲸鲸的记忆推到仓库（最多等 25 秒，失败不阻塞退出）
+    try { require('./src/services/whaleMemorySync').runSync('shutdown', { wait: true }); } catch (err) { console.error('[memory-sync] shutdown sync failed:', err && err.message); }
     if (!await prepareStop(instance.runtime)) {
       if (!mustExit) {
         console.error('记忆保存或备份未完成，已取消停止。请检查磁盘空间和数据目录权限后重试。');

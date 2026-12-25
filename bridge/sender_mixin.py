@@ -31,6 +31,13 @@ class SenderMixin:
         hwnd = self._bg_hwnd()
         if not hwnd:
             return False
+        # 微信正停在朋友圈页面时不要用零焦点通道切会话：发表流程正在同一个窗口里操作。
+        try:
+            if self.foreground_is_moments():
+                operation.record('not_sent', 'moments_open')
+                return False
+        except Exception:
+            pass
         allow_foreground = G.BG_SEND.get('fallback', True)
         if allow_foreground and self.BG_STATS.get('residueHwnd') == hwnd:
             operation.record('not_sent', 'background_residue_session')
@@ -187,7 +194,7 @@ class SenderMixin:
                 return False
             if not is_blank(input_value(u)):
                 raise G.DraftDirtyError('UIA 输入框有草稿或不可读，本条不输入')
-            if require_foreground or getattr(G, 'MOMENTS_FORCE_FOREGROUND', False):
+            if require_foreground:
                 window = self.snapshot_win_state()
                 if not window['hwnd'] or window['fg'] != window['hwnd']:
                     operation.record('cancelled', 'uia_foreground_lost')
@@ -278,6 +285,12 @@ class SenderMixin:
             try:
                 user32.SwitchToThisWindow(hwnd, True)
                 G.time.sleep(0.3)
+            except Exception:
+                pass
+        if fg() != hwnd:
+            # 前台锁死时（用户在别的窗口连续打字）走强抢：关前台锁超时 + 合并输入队列
+            try:
+                self.force_foreground_hard(hwnd)
             except Exception:
                 pass
         if fg() != hwnd:
@@ -1108,7 +1121,16 @@ class SenderMixin:
                 if self.fail_streak[chat_username] >= 2:
                     self.fail_streak[chat_username] = 0
                     self.pause_chat(chat_username, chat_display_name)
-            G.log_error('发送最终失败，请把微信窗口保持在桌面、别最小化（这条 %d 字，正文不写日志）' % len(text))
+            # 走到这里说明三条通道都判「确定没进过输入框」（effect_started=False）。
+            # 以前这种失败就是永久丢：backlog 只看「有没有实时回复过」，状态早写成 live。
+            # 现在排进补发队列，等前台松了再试，不让一次前台锁定吃掉整条回复。
+            if not operation.effect_started and not operation.result.handled:
+                try:
+                    self.resend_enqueue(chat_username, chat_display_name, text,
+                                        operation.result.reason or 'send_failed')
+                except Exception:
+                    pass
+            G.log_error('发送最终失败，已排入补发队列（这条 %d 字，正文不写日志）' % len(text))
             return False
 
     def send_at(self, member, text, chat_display_name, chat_username=''):

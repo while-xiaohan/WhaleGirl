@@ -111,20 +111,43 @@ def publish_flow(screen, text, image='', *, pause=time.sleep):
         if not screen.allowed():
             return 'failed', 'job_cancelled'
         screen.remember_existing_inputs(timeline)
-        screen.click(timeline, camera, right=True)
-        report('menu')
         action = None
-        for _ in range(8):
-            pause(0.25)
-            if not screen.allowed():
-                return 'failed', 'job_cancelled'
-            menu = screen.capture_menu()
-            action = screen.menu_action(menu, bool(image))
-            if action:
+        menu = None
+        focus_lost = False
+        for round_index in range(3):
+            if round_index:
+                if not screen.allowed():
+                    return 'failed', 'job_cancelled'
+                # 菜单开着的时候前台被别的窗口抢走（用户切窗、别的自动任务弹窗）：
+                # 把微信拉回前台、重新定位相机入口后再开一次右键菜单，而不是直接失败。
+                try:
+                    if not screen.foreground(screen.hwnd):
+                        break
+                    timeline = screen.capture(recognize=False)
+                    camera = screen.camera(timeline) or camera
+                except Exception:
+                    break
+            screen.click(timeline, camera, right=True)
+            report('menu')
+            focus_lost = False
+            for _ in range(8):
+                pause(0.25)
+                if not screen.allowed():
+                    return 'failed', 'job_cancelled'
+                try:
+                    menu = screen.capture_menu()
+                except RuntimeError:
+                    # 前台已经不属于微信：菜单多半也被关掉了，回外层重新激活重试。
+                    focus_lost = True
+                    break
+                action = screen.menu_action(menu, bool(image))
+                if action:
+                    break
+            if action or not focus_lost:
                 break
         if not action:
             # OCR 可能把背景里的朋友圈正文一起读进来，只记行数，不记文字。
-            _note('朋友圈发表：右键菜单未识别（OCR 行数=%d）' % len(menu.lines))
+            _note('朋友圈发表：右键菜单未识别（OCR 行数=%d）' % (len(menu.lines) if menu is not None else 0))
             return 'failed', 'image_menu_not_recognized' if image else 'text_menu_not_recognized'
         _note('朋友圈发表：右键菜单已识别')
         screen.click(menu, action)

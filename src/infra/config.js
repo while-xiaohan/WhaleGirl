@@ -354,6 +354,17 @@ const DEFAULT_CONFIG = {
     // 消息调度：同一会话串行、跨会话并发。workers=1 等于旧的全串行行为。
     pipelineWorkers: 4,
     pipelineQueueLimit: 8,
+    // 启动/断线补回：只要还有没回过的未读消息就补（maxAgeMinutes=0 不限时），每条消息簇只尝试一次。
+    // 群聊默认关；打开后也只补明确 @/叫到鲸鲸的消息，避免把群闲聊翻出来重发。
+    backlogReply: {
+      enabled: true,
+      maxAgeMinutes: 0,
+      minAgeSeconds: 45,
+      scanEverySeconds: 60,
+      startDelaySeconds: 20,
+      maxChatsPerScan: 4,
+      allowGroups: false,
+    },
     // 这些会话永不回复（微信团队、订阅号…）。必须是数组：保存时按数组原样写回，
     // 缺省会退化成字符串，界面上再读就成了一整行。
     ignoreSenders: [],

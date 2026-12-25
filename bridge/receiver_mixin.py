@@ -1212,6 +1212,13 @@ class ReceiverMixin:
             username = (run[0] or {}).get('username') or ''
             todo = self.merge_text_batch(run, username) if G.mergeable(run) else run
             for msg in todo:
+                # 主人的好友指令（通过/拒绝/加好友）：桥接自己处理，不惊动模型。
+                # 命中返回 True，这条就不再发给鲸鲸服务端（见 friend_mixin.py）。
+                try:
+                    if self.friend_try_command(msg):
+                        continue
+                except Exception as e:
+                    G.log('好友指令处理异常：%r' % (e,))
                 try:
                     inbox = getattr(self, 'inbox', None)
                     keys = msg.get('_inbox_ids', [])

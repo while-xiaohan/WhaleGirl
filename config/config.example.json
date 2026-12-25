@@ -189,6 +189,16 @@
     },
     "pipelineWorkers": 4,
     "pipelineQueueLimit": 4,
+    "backlogReply": {
+      "_说明": "启动/断线补回：只要会话里还有没回过的未读消息就补一次，不管消息多旧（maxAgeMinutes=0 不限时；>0 才按分钟数截断；没有水位的首次会话只补 12 小时内）。minAgeSeconds=消息至少放多久才补（避免和实时链路抢）；scanEverySeconds=多久扫一次；maxChatsPerScan=一轮最多补几个会话；allowGroups=群聊是否补，默认关，开了也只补明确@/叫到鲸鲸的。",
+      "enabled": true,
+      "maxAgeMinutes": 0,
+      "minAgeSeconds": 45,
+      "scanEverySeconds": 60,
+      "startDelaySeconds": 20,
+      "maxChatsPerScan": 4,
+      "allowGroups": false
+    },
     "lowBatteryPercent": 5,
     "ignoreSenders": [
       "微信团队",
