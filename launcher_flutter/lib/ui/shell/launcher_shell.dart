@@ -143,8 +143,7 @@ class _LauncherShellState extends State<LauncherShell> with WindowListener {
                                     compact:
                                         chrome.navigationLayout == 'rail' ||
                                             compact),
-                              if (sidebar)
-                                Container(width: 1, color: colors.line),
+                              // 旧版观感：不画侧栏/内容之间的 1px 分界线——靠侧栏右缘渐隐过渡
                               Expanded(
                                 child: IndexedStack(
                                   index: LauncherPage.values
