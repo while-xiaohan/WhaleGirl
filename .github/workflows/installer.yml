@@ -1,0 +1,855 @@
+name: installer
+
+# 完整安装包在 GitHub 上构建：Python + Node + Flutter 运行库内置，不再安装
+# .NET 桌面运行时。本机不出包 —— 产物全部来自 Actions runner，这样才能挂
+# 代码签名证书，也让「这个包是谁出的」有据可查。
+#
+# 触发：
+#   · main：推送 main 后执行版本判断和必要构建
+#   · PR：只接收合向 main 的 PR；由版本判断决定是否真打包，PR 不上传构建产物
+#   · tag：生成含安装包、校验值、更新清单的 Release 资产包，维护者账号校验后发布
+#
+# 签名：仓库配了 WINDOWS_SIGNING_PFX_BASE64 / WINDOWS_SIGNING_PFX_PASSWORD 就签，
+#       没配就跳过，并在运行摘要里写明「未签名」。配置步骤见 docs/打包与签名.md。
+#
+# 改了 scripts/build-runtime.ps1 里钉的依赖版本、但 CI 似乎还装着老版本时，
+# 把下面的 RUNTIME_CACHE_VERSION 加一，强制重建运行环境缓存。
+
+on:
+  workflow_dispatch:
+    inputs:
+      cold_launcher:
+        description: 忽略未签名启动器缓存，验证完整编译路径
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    tags:
+      - 'windows-v*'
+  # PR 也跑：合向 main 的 PR 必须证明「装得上、覆盖升级不丢数据」。
+  # 这里不能加 paths 过滤：main 的必需检查「构建安装包」要求每个 PR 都有上报，
+  # 被 paths 挡掉的工作流会让检查一直停在「预期检查」，PR 永远合不了。
+  # 会不会真打包仍由 version-gate 按版本号判定：补丁版 PR 的 installer 任务
+  # 被 if 跳过，跳过的必需检查算通过，不会白跑十几分钟。
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+  # SignPath 那步要读本次运行的 artifact 和 job 信息
+  actions: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUNTIME_CACHE_VERSION: v3
+  FLUTTER_VERSION: '3.50.2'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  # 签名走哪条路（仓库 Settings → Variables 里改）：
+  #   signpath = SignPath.io 免费 OSS 签名（不需要证书，签名在 SignPath 服务器上做）
+  #   pfx      = 自备 PFX 证书 + secrets（老路子，还留着）
+  #   留空     = 不签名，摘要里写明
+  SIGNING_MODE: ${{ vars.SIGNING_MODE }}
+
+jobs:
+  version-gate:
+    name: 判断是否需要构建安装包
+    # 只读 package.json 判断版本，不需要 Windows；放 ubuntu 能少占一个
+    # windows-latest 并发槽，避免多个 PR 同时排队被 15 分钟取消。
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.gate.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: gate
+        shell: bash
+        run: |
+          build=true
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+            base_ver=$(git show FETCH_HEAD:package.json | jq -r .version)
+            head_ver=$(jq -r .version package.json)
+            base_major=${base_ver%%.*}
+            base_minor=${base_ver#*.}; base_minor=${base_minor%%.*}
+            head_major=${head_ver%%.*}
+            head_minor=${head_ver#*.}; head_minor=${head_minor%%.*}
+            # 主版本或次版本高于 base 时构建安装包；同一 major.minor 下的补丁只跑测试。
+            # 4.3.0 -> 4.2.x 走完整打包，保留 4.1.1 -> 4.1.2 的历史兼容例外。
+            if [ "$head_major" -gt "$base_major" ] || { [ "$head_major" -eq "$base_major" ] && [ "$head_minor" -gt "$base_minor" ]; } || { [ "$head_ver" = "4.1.2" ] && [ "$base_ver" = "4.1.1" ]; }; then
+              build=true
+            else
+              build=false
+            fi
+            echo "base=$base_ver head=$head_ver build=$build"
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  installer:
+    name: 构建安装包
+    needs: version-gate
+    # main / tag 仍由 version-gate 输出 true；PR 只在主/次版本升高时构建。
+    if: needs.version-gate.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      # 版本和仓库别的地方对齐：Node 24、Python 3.12、Flutter 3.50.2
+      - name: Node 24（构建机用，取 node.exe 进包）
+        id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+
+      - name: Python 3.12（构建机用，只负责抓轮子）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 环境版本
+        shell: pwsh
+        run: |
+          node -v
+          python -c "import sys; print(sys.version)"
+
+      - name: 解析版本号
+        id: ver
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $pkg = (Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
+          $arguments = @($pkg)
+          $platformArgs = @('windows')
+          if ($env:REF_TYPE -eq 'tag') { $platformArgs += @('--tag', $env:REF_NAME) }
+          $metaJson = node scripts/platform-version.js @platformArgs
+          if ($LASTEXITCODE -ne 0) { throw 'tag 与 package.json 不一致或版本无效' }
+          $meta = $metaJson | ConvertFrom-Json
+          "version=$($meta.version)" >> $env:GITHUB_ENV
+          "version=$($meta.version)" >> $env:GITHUB_OUTPUT
+          Write-Output "本次版本：$($meta.version)"
+
+      # tag 与 package.json 不一致时，manifest 里的 latest 和包里实际版本会分叉，
+      # 客户端会永远判「已是最新」，强制更新直接失效。宁可在这里红，别让用户踩。
+      - name: 校验 tag 与 package.json 一致（tag 触发）
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
+          node scripts/platform-version.js windows --tag "${{ github.ref_name }}"
+          if ($LASTEXITCODE -ne 0) { throw 'tag 与 package.json 不一致' }
+
+      - name: 构建前检查（缺文件早失败，别等到编译一半）
+        shell: pwsh
+        run: |
+          $need = @(
+            'installer/whale.iss',
+            'launcher_flutter/windows/CMakeLists.txt',
+            'launcher_flutter/scripts/build-windows.ps1',
+            'scripts/build-runtime.ps1',
+            'scripts/sign-windows.ps1',
+            'server.js',
+            'package.json'
+          )
+          $missing = $need | Where-Object { -not (Test-Path $_) }
+          if ($missing) {
+            Write-Output "::error title=缺文件::$($missing -join '、')"
+            exit 1
+          }
+          Write-Output '构建脚本齐全'
+
+      # tag 可能打在没跑过 tests.yml 的提交上，出包前先过一遍发布自检：
+      # 版本号与 CHANGELOG 对不上、包里混进隐私数据，这些都不该等到装好才发现。
+      - name: 发布自检（版本号 / 隐私 / 关键文件）
+        shell: pwsh
+        run: node scripts/release-check.js
+
+      # 仅匹配 Windows 构建输入，不因文档、测试、macOS 或打包烟测改动而重编。
+      # 缓存签名前的现成启动器；恢复后仍检查版本、文件并重新签名。
+      - name: 恢复未签名启动器
+        id: launcher
+        if: ${{ !inputs.cold_launcher }}
+        uses: actions/cache/restore@v4
+        with:
+          path: launcher_flutter/build/windows/x64/runner/Release
+          key: launcher-win2022-x64-${{ env.FLUTTER_VERSION }}-${{ steps.ver.outputs.version }}-${{ hashFiles('launcher_flutter/lib/**', 'launcher_flutter/assets/**', 'launcher_flutter/windows/**', 'launcher_flutter/pubspec.*', 'launcher_flutter/scripts/build-windows.ps1', 'launcher_flutter/scripts/setup-windows-ci.ps1') }}
+
+      - name: 缓存运行环境（python + node.exe + 指纹）
+        uses: actions/cache@v4
+        with:
+          # wheelhouse 不进缓存：命中时用不到它（脚本看 .built 直接跳过），
+          # 未命中时一条 pip download 就能重新抓齐，没必要每次恢复 117MB。
+          path: |
+            runtime/python
+            runtime/node.exe
+            runtime/manifest.json
+            runtime/.built
+            runtime/runtime-id.txt
+          key: whale-runtime-${{ env.RUNTIME_CACHE_VERSION }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('scripts/build-runtime.ps1', 'vendor/MANIFEST.sha256', 'bridge/compat/cv2/**') }}
+
+      - name: 构建 Flutter 启动器与运行环境
+        shell: pwsh
+        env:
+          LAUNCHER_HIT: ${{ steps.launcher.outputs.cache-hit }}
+          CL: /MP4
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: |
+          $flutter = if ($env:LAUNCHER_HIT -ne 'true') {
+            & launcher_flutter/scripts/setup-windows-ci.ps1 -Version $env:FLUTTER_VERSION
+          }
+          $runtime = Start-Job -WorkingDirectory $PWD.Path -ScriptBlock {
+            pwsh -NoProfile -File scripts/build-runtime.ps1 -Mirror https://pypi.org/simple
+            if ($LASTEXITCODE -ne 0) { throw "运行环境构建失败：$LASTEXITCODE" }
+          }
+          try {
+            if ($flutter) {
+              pwsh -NoProfile -File launcher_flutter/scripts/build-windows.ps1 -Version $env:version -Flutter $flutter -SkipClean -VerboseBuild
+              if ($LASTEXITCODE -ne 0) { throw "启动器构建失败：$LASTEXITCODE" }
+            }
+            Receive-Job $runtime -Wait -ErrorAction Stop
+            if ($runtime.State -ne 'Completed') { throw '运行环境构建未完成' }
+          } finally {
+            Remove-Job $runtime -Force
+          }
+
+      - name: 下载 VB-CABLE 官方驱动（校验签名，不安装）
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/fetch-vb-cable.ps1
+
+      - name: 校验启动器文件与版本
+        shell: pwsh
+        run: |
+          $release = 'launcher_flutter/build/windows/x64/runner/Release'
+          $releaseExe = Join-Path $release 'WhaleLauncher.exe'
+          if (-not (Test-Path $releaseExe)) { throw "Flutter 产物缺少 WhaleLauncher.exe：$release" }
+
+          $required = @(
+            'flutter_windows.dll',
+            'launcher_runtime\icudtl.dat',
+            'launcher_runtime\app.so',
+            'launcher_runtime\flutter_assets\AssetManifest.bin'
+          )
+          $missing = $required | Where-Object { -not (Test-Path (Join-Path $release $_)) }
+          if ($missing) { throw "Flutter 产物不完整：$($missing -join '、')" }
+          $voiceFiles = @('bridge\voice_host.py', 'bridge\voice_worker.py', 'bridge\voice_media.py')
+          $missingVoice = $voiceFiles | Where-Object { -not (Test-Path $_) }
+          if ($missingVoice) { throw "语音适配器源码不完整：$($missingVoice -join '、')" }
+
+          Copy-Item $releaseExe .\WhaleLauncher.exe -Force
+          $exe = Get-Item .\WhaleLauncher.exe
+          if ($exe.VersionInfo.ProductVersion -ne $env:version) {
+            throw "启动器 ProductVersion 是 $($exe.VersionInfo.ProductVersion)，预期 $env:version"
+          }
+          Write-Output ("Flutter 启动器：{0:N0} KB，产品版本 {1}" -f ($exe.Length / 1KB), $exe.VersionInfo.ProductVersion)
+
+      - name: 保存未签名启动器
+        if: ${{ !inputs.cold_launcher && steps.launcher.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: launcher_flutter/build/windows/x64/runner/Release
+          key: ${{ steps.launcher.outputs.cache-primary-key }}
+
+      # ---------- 签名（第 1 轮：启动器）----------
+      # 顺序不能反：启动器必须先签、后编译安装包，否则包里嵌的还是未签名 exe。
+      # 两条路线二选一，由仓库变量 SIGNING_MODE 决定。
+
+      - name: 上传未签名启动器（SignPath 取件用）
+        id: upload-unsigned-launcher
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-launcher
+          path: WhaleLauncher.exe
+          # 不打包成 zip：SignPath 那步加 skip-decompress，直接签裸 exe
+          # （对应 SignPath 里的 artifact configuration 根元素是 <pe-file>）
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: 签启动器（SignPath）
+        id: signpath-launcher
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: whale-launcher
+          github-artifact-id: ${{ steps.upload-unsigned-launcher.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/launcher
+          skip-decompress: true
+          # SignPath 的 metadata restrictions 用 ${version} 核对 exe 里的产品版本，
+          # 传错就等于签不上（artifact configuration 里 required="true"）
+          parameters: |
+            version: ${{ toJSON(env.version) }}
+
+      - name: 换上签好名的启动器
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        shell: pwsh
+        run: |
+          $signed = @(Get-ChildItem signed/launcher -Recurse -Filter 'WhaleLauncher.exe' -File)
+          if ($signed.Count -ne 1) {
+            Write-Output "::error title=SignPath 回包不对::signed/launcher 里应有 1 个 WhaleLauncher.exe，实际 $($signed.Count)"
+            exit 1
+          }
+          Copy-Item $signed[0].FullName .\WhaleLauncher.exe -Force
+          $sig = Get-AuthenticodeSignature .\WhaleLauncher.exe
+          Write-Output "启动器签名：$($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            Write-Output '::error title=SignPath 签名无效::拿回来的 exe 不是 Valid 签名'
+            exit 1
+          }
+
+      - name: 签启动器（PFX 证书，没有证书就跳过）
+        if: env.SIGNING_MODE != 'signpath'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: pwsh -NoProfile -File scripts/sign-windows.ps1 -Path .\WhaleLauncher.exe
+
+      - name: 回填签好名的 Flutter 启动器
+        shell: pwsh
+        run: |
+          $release = 'launcher_flutter\build\windows\x64\runner\Release'
+          Copy-Item .\WhaleLauncher.exe (Join-Path $release 'WhaleLauncher.exe') -Force
+
+      - name: 准备 Inno Setup 7（仓库自带编译器，不跑安装程序）
+        shell: pwsh
+        run: |
+          # 仓库带的是编译器本体（installer\innosetup\compiler），直接调 ISCC.exe。
+          # 不要再跑 innosetup-*.exe 安装程序：GitHub runner 上它要 6 分钟才装完
+          # （实测 359 秒，/VERYSILENT 下没有任何输出），纯粹浪费时间。
+          # 官方 license 允许二进制再分发，见 installer\innosetup\license.txt。
+          $iscc = Join-Path $PWD 'installer\innosetup\compiler\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            Write-Output '::error title=缺编译器::installer\innosetup\compiler\ISCC.exe 不存在'
+            exit 1
+          }
+          & $iscc --help 2>&1 | Select-Object -First 1
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: 编译安装包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/setup | Out-Null
+          Write-Output "版本：$env:version"
+          # Inno 7 的命令行定义是 --define=（6 时代的 /D 已经不在选项表里）
+          node scripts/release-resources.js verify-tree installer . .
+          if ($LASTEXITCODE -ne 0) { throw '安装器输入程序资源不完整' }
+          $isccArgs = @("--define=AppVersion=$env:version")
+          & $env:ISCC "installer\whale.iss" @isccArgs
+          if ($LASTEXITCODE -ne 0) { Write-Output '::error title=安装包编译失败::ISCC 退出码非 0，看上面的编译日志'; exit 1 }
+          & $env:ISCC "installer\whale.iss" @isccArgs '--define=Slim=1'
+          if ($LASTEXITCODE -ne 0) { throw '精简包编译失败' }
+          Get-ChildItem artifacts/setup | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
+
+      # ---------- 签名（第 2 轮：安装包）----------
+
+      - name: 上传未签名安装包（SignPath 取件用）
+        id: upload-unsigned-setup
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: artifacts/setup/*-setup.exe
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: 签安装包（SignPath）
+        id: signpath-setup
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: whale-setup
+          github-artifact-id: ${{ steps.upload-unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/setup
+          skip-decompress: true
+          parameters: |
+            version: ${{ toJSON(env.version) }}
+
+      - name: 换上签好名的安装包
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        shell: pwsh
+        run: |
+          $signed = @(Get-ChildItem signed/setup -Recurse -Filter '*.exe' -File)
+          if ($signed.Count -ne 1) {
+            Write-Output "::error title=SignPath 回包不对::signed/setup 里应有 1 个 exe，实际 $($signed.Count)"
+            exit 1
+          }
+          Copy-Item $signed[0].FullName (Join-Path 'artifacts/setup' $signed[0].Name) -Force
+          $sig = Get-AuthenticodeSignature (Join-Path 'artifacts/setup' $signed[0].Name)
+          Write-Output "安装包签名：$($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            Write-Output '::error title=SignPath 签名无效::拿回来的安装包不是 Valid 签名'
+            exit 1
+          }
+
+      - name: 上传未签名精简包（SignPath 取件用）
+        id: upload-unsigned-slim
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-slim
+          path: artifacts/setup/*-slim.exe
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: 签精简包（SignPath）
+        id: signpath-slim
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: whale-slim
+          github-artifact-id: ${{ steps.upload-unsigned-slim.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/slim
+          skip-decompress: true
+          parameters: |
+            version: ${{ toJSON(env.version) }}
+
+      - name: 换上签好名的精简包
+        if: github.event_name != 'pull_request' && env.SIGNING_MODE == 'signpath'
+        shell: pwsh
+        run: |
+          $signed = @(Get-ChildItem signed/slim -Recurse -Filter '*.exe' -File)
+          if ($signed.Count -ne 1) {
+            Write-Output "::error title=SignPath 回包不对::signed/slim 里应有 1 个 exe，实际 $($signed.Count)"
+            exit 1
+          }
+          Copy-Item $signed[0].FullName (Join-Path 'artifacts/setup' $signed[0].Name) -Force
+          $sig = Get-AuthenticodeSignature (Join-Path 'artifacts/setup' $signed[0].Name)
+          Write-Output "精简包签名：$($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            Write-Output '::error title=SignPath 签名无效::拿回来的精简包不是 Valid 签名'
+            exit 1
+          }
+
+      - name: 签安装包（PFX 证书，没有证书就跳过）
+        if: env.SIGNING_MODE != 'signpath'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          $installers = @(Get-ChildItem artifacts/setup/*.exe)
+          foreach ($exe in $installers) {
+            pwsh -NoProfile -File scripts/sign-windows.ps1 -Path $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw '签名失败' }
+          }
+
+      # 真装一遍、逐个核对文件并测试 Python；后续覆盖测试沿用这份安装。
+      - name: 安装烟测（静默安装 → 核对文件 → 验证运行时）
+        shell: pwsh
+        run: |
+          $setup = (Get-Item "artifacts/setup/whale-girl-$env:version-setup.exe").FullName
+          if (-not (Test-Path $setup)) { Write-Output '::error title=产物缺失::找不到安装包'; exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP 'whale-smoke'
+          $log = Join-Path $env:RUNNER_TEMP 'whale-smoke-install.log'
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+          Write-Output "安装到 $dir"
+
+          # 必须用 Start-Process：Inno 的 setup.exe 是 GUI 子系统程序，
+          # 用 & 调用时 PowerShell 不等待、也不设 $LASTEXITCODE，会误判成失败。
+          #
+          # 但不能用 -Wait：一旦安装器卡住（等某个对话框 / 文件被占），
+          # 这一步会一直挂到 job 超时（90 分钟），而且什么都看不到（日志在 runner 上）。
+          # 所以显式 WaitForExit(超时) + 杀进程 + 把安装日志尾巴写进运行摘要。
+          function Invoke-Quiet([string]$exe, [string[]]$arguments, [int]$timeoutSec, [string]$label, [string]$logPath) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            if (-not $p.WaitForExit($timeoutSec * 1000)) {
+              try { $p.Kill() } catch { }
+              $tail = if ($logPath -and (Test-Path $logPath)) {
+                ((Get-Content $logPath -Tail 60) -join "`n")
+              } else { '（没有日志）' }
+              "### $label 超时（$timeoutSec 秒）" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              '' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              '```' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              $tail | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              '```' | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              Write-Output "::error title=$label 超时::${timeoutSec}s 内没结束，已杀进程；日志尾部见运行摘要"
+              Write-Output $tail
+              exit 1
+            }
+            return $p
+          }
+
+          # 手机远控文件随本体安装；安装器本身不做任何网络下载。
+          $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/MERGETASKS="!desktopicon"', "/DIR=$dir", "/LOG=$log")
+          Write-Output '阶段 1/4 静默安装…'
+          $proc = Invoke-Quiet $setup $installArgs 900 '静默安装' $log
+          Write-Output "安装程序退出码：$($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) {
+            Write-Output "::error title=静默安装失败::退出码 $($proc.ExitCode)，日志尾部："
+            if (Test-Path $log) { Get-Content $log -Tail 40 }
+            exit 1
+          }
+          Write-Output '阶段 2/4 核对文件…'
+
+          $expect = @(
+            'WhaleLauncher.exe',
+            'flutter_windows.dll',
+            'launcher_runtime\icudtl.dat',
+            'launcher_runtime\app.so',
+            'launcher_runtime\flutter_assets\AssetManifest.bin',
+            'bridge\voice_host.py',
+            'bridge\voice_worker.py',
+            'bridge\voice_media.py',
+            'server.js',
+            'docs\插件免责声明.md',
+            'docs\插件市场规范.md',
+            'docs\插件作者入门.md',
+            'docs\插件下载指南.md',
+            'docs\插件安全检测.md',
+            'docs\NOTICE.md',
+            'src\core\master.js',
+            'bridge\engine.py',
+            'runtime\node.exe',
+            'runtime\python\python.exe',
+            'runtime\python\python312.zip',
+            'runtime\manifest.json',
+            'VB-CABLE虚拟声卡\VBCABLE_Setup_x64.exe',
+            'VB-CABLE虚拟声卡\readme.txt',
+            '手机远程控制\1 - 下载或安装 Tailscale.cmd',
+            '手机远程控制\2 - 一键打开控制台.cmd',
+            '手机远程控制\3 - 一键复制手机访问地址.cmd',
+            '手机远程控制\windows-setup.ps1',
+            '手机远程控制\server.js',
+            '手机远程控制\launcher-control.js',
+            '手机远程控制\README.md',
+            '手机远程控制\public\index.html',
+            '手机远程控制\public\app.js',
+            '手机远程控制\public\app.css'
+          )
+          $missing = $expect | Where-Object { -not (Test-Path (Join-Path $dir $_)) }
+          if ($missing) {
+            Write-Output "::error title=安装后缺文件::$($missing -join '、')"
+            exit 1
+          }
+          foreach ($stale in @('data\flutter_assets', 'data\icudtl.dat', 'data\app.so')) {
+            if (Test-Path (Join-Path $dir $stale)) {
+              throw "Flutter 运行时仍混在用户数据目录：$stale"
+            }
+          }
+          $consoleDir = Join-Path $dir '手机远程控制'
+          $bom = [IO.File]::ReadAllBytes((Join-Path $consoleDir 'windows-setup.ps1'))
+          if ($bom.Length -lt 3 -or $bom[0] -ne 0xef -or $bom[1] -ne 0xbb -or $bom[2] -ne 0xbf) {
+            throw 'windows-setup.ps1 缺少 UTF-8 BOM，Windows PowerShell 5.1 无法正确读取中文'
+          }
+          if (Get-ChildItem $consoleDir -Filter '*.msi' -Recurse -File) {
+            throw '手机远程控制不应嵌入第三方 MSI'
+          }
+
+          node scripts/release-resources.js verify-tree installer $dir . --payload
+          if ($LASTEXITCODE -ne 0) { throw '安装后程序资源不完整' }
+
+          # 虚拟声卡整包在安装目录根部（用户反馈埋在 runtime 深处根本找不到）；
+          . ./scripts/vb-cable-package.ps1
+          Assert-VbCablePackage (Join-Path $dir 'VB-CABLE虚拟声卡')
+          # 同时 runtime 里不该再留一份，否则就是 [Files] 的 Excludes 没生效、白胖一份。
+          if (Test-Path (Join-Path $dir 'runtime\vb-cable\VBCABLE_Setup_x64.exe')) {
+            Write-Output '::error title=声卡包重复::runtime\vb-cable 里还有 VBCABLE_Setup_x64.exe——Excludes: vb-cable\* 没生效，声卡包装了两份'
+            exit 1
+          }
+
+          if (Test-Path (Join-Path $dir 'runtime\dotnet')) {
+            throw '安装包不应再携带 runtime\dotnet'
+          }
+          # wheelhouse 是构建缓存，文件必须一个都不进包。
+          # 只查目录会误报：Inno 会按源树建出空目录（0 字节），那是无害的。
+          $wheels = @(Get-ChildItem (Join-Path $dir 'runtime\wheelhouse') -Recurse -File -ErrorAction SilentlyContinue)
+          if ($wheels.Count -gt 0) {
+            Write-Output "::error title=构建缓存进包::runtime\wheelhouse 里有 $($wheels.Count) 个文件，安装包白胖了"
+            exit 1
+          }
+
+          Write-Output '阶段 3/4 包内 node…'
+          Write-Output "包内 Node：$(& (Join-Path $dir 'runtime\node.exe') -v)"
+
+          Write-Output '阶段 4/4 包内 Python import…'
+          # 同样加超时：import uiautomation 在某些无交互会话里会等 COM，一挂就是几十分钟。
+          # 注意别用 Start-Process -ArgumentList '-c','import ...'：PowerShell 会把数组按空格
+          # 拼成一条命令行，`-c` 后面带空格的代码会被拆开，python 收到的是 `-c import`，
+          # 于是报 SyntaxError。写成临时 .py 文件最省事。
+          $py = Join-Path $dir 'runtime\python\python.exe'
+          $checkFile = Join-Path $env:RUNNER_TEMP 'whale-import-check.py'
+          Set-Content -LiteralPath $checkFile -Encoding utf8 -Value @(
+            'import wechatauto, psutil, win32com, win32crypt, uiautomation',
+            'import winrt.windows.devices.enumeration, winrt.windows.media.devices, winrt.windows.foundation, winrt.windows.foundation.collections, winrt.windows.media.playback',
+            'import winrt.windows.media.ocr, winrt.windows.graphics.imaging, winrt.windows.storage, winrt.windows.storage.streams',
+            'import cv2, numpy as np, imageio_ffmpeg, subprocess',
+            'gray = cv2.cvtColor(np.zeros((12,12,3), np.uint8), cv2.COLOR_RGB2GRAY)',
+            'assert cv2.matchTemplate(gray, cv2.resize(gray,(5,5)), cv2.TM_CCOEFF_NORMED).shape == (8,8)',
+            'subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-version"], check=True, stdout=subprocess.DEVNULL)',
+            "print('imports ok')"
+          )
+          $pyOut = Join-Path $env:RUNNER_TEMP 'whale-smoke-import.log'
+          $pyProc = Start-Process -FilePath $py `
+              -ArgumentList ('"{0}"' -f $checkFile) `
+              -RedirectStandardOutput $pyOut -RedirectStandardError ($pyOut + '.err') -PassThru -NoNewWindow
+          if (-not $pyProc.WaitForExit(180000)) {
+            try { $pyProc.Kill() } catch { }
+            Write-Output '::error title=包内 Python import 超时::180 秒没跑完（import uiautomation 卡住？）'
+            exit 1
+          }
+          $out = @()
+          if (Test-Path $pyOut) { $out += Get-Content $pyOut }
+          if (Test-Path ($pyOut + '.err')) { $out += Get-Content ($pyOut + '.err') }
+          Write-Output ($out -join "`n")
+          if ($pyProc.ExitCode -ne 0) {
+            Write-Output '::error title=包内 Python 依赖不可用::import 失败，安装包里的 runtime\python 是坏的'
+            exit 1
+          }
+
+          Write-Output '全新安装烟测通过；保留安装供覆盖升级测试'
+
+      # 覆盖升级：不卸载旧版，直接双击新包装到原目录。装完不能留着旧版本才有的文件，
+      # 用户数据（data\ / config.json）一个字节都不能动。
+      - name: 覆盖升级烟测（模拟 4.0.1 残留 → 覆盖安装 → 核对数据 → 卸载）
+        shell: pwsh
+        run: |
+          $setup = (Get-Item "artifacts/setup/whale-girl-$env:version-setup.exe").FullName
+          if (-not (Test-Path $setup)) { Write-Output '::error title=产物缺失::找不到安装包'; exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP 'whale-smoke'
+
+          # 安装器是 GUI 子系统程序：必须 Start-Process + 显式超时，卡住时能杀进程并留证据。
+          function Invoke-Setup([string]$label, [string]$logPath) {
+            $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/MERGETASKS="!desktopicon"',"/DIR=$dir","/LOG=$logPath") -PassThru
+            if (-not $p.WaitForExit(900000)) {
+              try { $p.Kill() } catch { }
+              Write-Output "::error title=$label 超时::900 秒没结束，已杀进程；日志见 $logPath"
+              exit 1
+            }
+            if ($p.ExitCode -ne 0) {
+              Write-Output "::error title=$label 失败::退出码 $($p.ExitCode)"
+              if (Test-Path $logPath) { Get-Content $logPath -Tail 40 }
+              exit 1
+            }
+          }
+
+          if (-not (Test-Path -LiteralPath (Join-Path $dir 'WhaleLauncher.exe') -PathType Leaf)) {
+            throw '找不到全新安装烟测留下的启动器，不能验证覆盖升级'
+          }
+
+          # 新包不会再生成这些，手工造出来模拟 4.0.1 的老目录。
+          Write-Output '覆盖烟测：第 1 步，伪造 4.0.1 残留与用户数据'
+          foreach ($d in @("$dir\data", "$dir\data\plugins", "$dir\data\flutter_assets", "$dir\personas", "$dir\resources", "$dir\runtime\vb-cable")) {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
+          Set-Content -LiteralPath "$dir\personas\old.json" -Value '{"old":true}' -Encoding utf8
+          Set-Content -LiteralPath "$dir\resources\old.txt" -Value 'old resources' -Encoding utf8
+          Set-Content -LiteralPath "$dir\runtime\vb-cable\VBCABLE_Setup_x64.exe" -Value 'old exe' -Encoding utf8
+          Set-Content -LiteralPath "$dir\src\http\static.js" -Value '// old static' -Encoding utf8
+          Set-Content -LiteralPath "$dir\src\adapters\bilibili.js" -Value '// old adapter' -Encoding utf8
+          Set-Content -LiteralPath "$dir\手机远程控制\3 - 显示配对 Key.cmd" -Value '@echo off' -Encoding ascii
+          Set-Content -LiteralPath "$dir\data\keep-me.txt" -Value 'keep' -Encoding utf8
+          Set-Content -LiteralPath "$dir\data\launcher-theme.json" -Value '{"id":"keep-theme"}' -Encoding utf8
+          Set-Content -LiteralPath "$dir\data\plugins\keep.json" -Value '{"id":"keep-plugin"}' -Encoding utf8
+          Set-Content -LiteralPath "$dir\data\icudtl.dat" -Value 'old flutter icu' -Encoding utf8
+          Set-Content -LiteralPath "$dir\data\app.so" -Value 'old flutter aot' -Encoding utf8
+          Set-Content -LiteralPath "$dir\data\flutter_assets\AssetManifest.bin" -Value 'old flutter assets' -Encoding utf8
+          if (-not (Test-Path "$dir\config.json")) {
+            Set-Content -LiteralPath "$dir\config.json" -Value '{"apiKey":"probe","custom":123}' -Encoding utf8
+          }
+          $configHash = (Get-FileHash "$dir\config.json" -Algorithm SHA256).Hash
+
+          Write-Output '覆盖烟测：第 2 步，不卸载，直接再跑同一个安装包'
+          Invoke-Setup '覆盖安装' (Join-Path $env:RUNNER_TEMP 'whale-full-reinstall.log')
+          $setup = (Get-Item "artifacts/setup/whale-girl-$env:version-slim.exe").FullName
+          Invoke-Setup '精简覆盖安装' (Join-Path $env:RUNNER_TEMP 'whale-upgrade-reinstall.log')
+
+          Write-Output '覆盖烟测：第 3 步，断言'
+          . ./scripts/vb-cable-package.ps1
+          Assert-VbCablePackage (Join-Path $dir 'VB-CABLE虚拟声卡')
+          $problems = @()
+          foreach ($old in @("$dir\personas", "$dir\resources", "$dir\runtime\vb-cable")) {
+            if (Test-Path $old) { $problems += "旧目录还在：$old" }
+          }
+          foreach ($f in @("$dir\src\http\static.js", "$dir\src\adapters\bilibili.js", "$dir\手机远程控制\3 - 显示配对 Key.cmd")) {
+            if (Test-Path $f) { $problems += "旧文件还在：$f" }
+          }
+          if (-not (Test-Path "$dir\VB-CABLE虚拟声卡\VBCABLE_Setup_x64.exe")) {
+            $problems += '新位置没有声卡安装程序：VB-CABLE虚拟声卡\VBCABLE_Setup_x64.exe'
+          }
+          if (-not (Test-Path "$dir\data\keep-me.txt")) {
+            $problems += '覆盖安装把 data\ 里的文件删了'
+          }
+          foreach ($stale in @("$dir\data\flutter_assets", "$dir\data\icudtl.dat", "$dir\data\app.so")) {
+            if (Test-Path $stale) { $problems += "旧 Flutter 运行时仍在 data\\：$stale" }
+          }
+          foreach ($userFile in @("$dir\data\launcher-theme.json", "$dir\data\plugins\keep.json")) {
+            if (-not (Test-Path $userFile)) { $problems += "覆盖安装删除了用户文件：$userFile" }
+          }
+          if (-not (Test-Path "$dir\config.json")) {
+            $problems += '覆盖安装把 config.json 删了'
+          } elseif ((Get-FileHash "$dir\config.json" -Algorithm SHA256).Hash -ne $configHash) {
+            $problems += '覆盖安装改动了 config.json'
+          }
+          if ($problems) {
+            Write-Output "::error title=覆盖升级烟测失败::$($problems -join '；')"
+            exit 1
+          }
+          Write-Output '覆盖升级烟测通过'
+
+          Write-Output '覆盖烟测：第 4 步，静默卸载并清理'
+          $unins = Join-Path $dir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $unins -PathType Leaf)) { throw '卸载器缺失' }
+          $uninsLog = Join-Path $env:RUNNER_TEMP 'whale-smoke-uninstall.log'
+          $u = Start-Process -FilePath $unins -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$uninsLog") -PassThru
+          if (-not $u.WaitForExit(180000)) {
+            try { $u.Kill() } catch { }
+            if (Test-Path -LiteralPath $uninsLog) { Get-Content -LiteralPath $uninsLog -Tail 60 }
+            throw '静默卸载超时（180s）'
+          }
+          if ($u.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $uninsLog) { Get-Content -LiteralPath $uninsLog -Tail 60 }
+            throw "静默卸载失败：$($u.ExitCode)"
+          }
+          # 安装器可保留用户数据；这里只清理本 job 的测试目录。
+          Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Output '静默卸载烟测通过'
+
+      - name: 产物摘要与校验值
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $setup = Get-Item "artifacts/setup/whale-girl-$env:version-setup.exe"
+          if (-not $setup) { Write-Output '::error title=产物缺失::没有安装包可上传'; exit 1 }
+          $mb = [math]::Round($setup.Length / 1MB, 1)
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash
+          $slim = Get-Item "artifacts/setup/whale-girl-$env:version-slim.exe"
+          if ($env:SIGNING_MODE -and (Get-AuthenticodeSignature $slim.FullName).Status -ne 'Valid') { throw '精简包签名无效' }
+          $history = Join-Path $env:RUNNER_TEMP 'history.json'
+          gh api --paginate --slurp repos/Banan1cee/whale_girl/releases?per_page=100 | Set-Content $history -Encoding utf8NoBOM
+          if ($LASTEXITCODE) { Set-Content $history '[]' }
+          node scripts/package-report.js windows artifacts/setup $history
+          if ($LASTEXITCODE) { throw '双包校验失败' }
+
+          $sig = Get-AuthenticodeSignature $setup.FullName
+          $launcherSig = Get-AuthenticodeSignature '.\WhaleLauncher.exe'
+          $signState = if ($sig.Status -eq 'Valid') { "已签名（$($sig.SignerCertificate.Subject)）" } else { "未签名（$($sig.Status)）" }
+          $modeText = if ($env:SIGNING_MODE) { $env:SIGNING_MODE } else { '（没配 SIGNING_MODE）' }
+
+          Write-Output "安装包：$($setup.Name)（$mb MB）"
+          Write-Output "SHA256：$hash"
+          Write-Output "签名：$signState"
+          Write-Output "签名方式：$modeText"
+
+          # 配了签名方式就要求真签上：别把「配置写错所以没签」当成正常结果发出去
+          if ($env:SIGNING_MODE -and $sig.Status -ne 'Valid') {
+            Write-Output "::error title=签名没生效::SIGNING_MODE=$($env:SIGNING_MODE)，但安装包签名状态是 $($sig.Status)"
+            exit 1
+          }
+          if ($env:SIGNING_MODE -and $launcherSig.Status -ne 'Valid') {
+            Write-Output "::error title=签名没生效::启动器签名状态是 $($launcherSig.Status)"
+            exit 1
+          }
+
+          '## 鲸鲸安装包' | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          '' | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          '| 项目 | 值 |' | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          '| --- | --- |' | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 文件 | $($setup.Name) |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 版本 | $env:version |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 大小 | $mb MB |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| SHA256 | ``$hash`` |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 签名方式 | $modeText |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 安装包签名 | $signState |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 启动器签名 | $($launcherSig.Status) |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 内置运行时 | Node $(& .\runtime\node.exe -v) / CPython $((& .\runtime\python\python.exe -c 'import sys;print(sys.version.split()[0])')) |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          "| 运行框架 | Flutter + 包内 Python/WinRT，无 .NET 运行时依赖 |" | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+          if ($sig.Status -ne 'Valid') {
+            '未签名：没有配置签名（SignPath 变量 / PFX secrets）。配置步骤见 `docs/打包与签名.md`。' | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+      - name: 上传安装包
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: whale-girl-setup-windows-${{ steps.ver.outputs.version }}
+          path: |
+            artifacts/setup/*.exe
+            artifacts/setup/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 准备 GitHub Release 资产（tag 触发）
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $setup = (Get-Item "artifacts/setup/whale-girl-$env:version-setup.exe").FullName
+          $sums = (Get-ChildItem artifacts/setup/SHA256SUMS.txt).FullName
+
+          # 客户端的四个源里有一个读 Release 资产；不发这份清单，用户装完也永远看不到「有新版本」。
+          # manifest_version 必须递增：多源并存时客户端取序号最大的那一份。
+          $manifestPath = 'artifacts/setup/release-manifest.json'
+          # 只生成候选资产，不提前修改公开清单；显式发布策略由同一个生成器应用。
+          ./scripts/make-manifest.ps1 -Version $env:version -OutFile $manifestPath -TemplateFile 'release-manifest.json'
+          $manifest = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+          $manifest | Add-Member -NotePropertyName platform -NotePropertyValue windows -Force
+          $manifest | Add-Member -NotePropertyName runtime_id -NotePropertyValue (Get-Content runtime/runtime-id.txt -Raw).Trim() -Force
+          $packages = (Get-Content artifacts/setup/packages.json -Raw | ConvertFrom-Json).windows
+          $manifest | Add-Member -NotePropertyName tag -NotePropertyValue $env:TAG -Force
+          $manifest | Add-Member -NotePropertyName packages -NotePropertyValue $packages -Force
+          $manifest.latest = $env:version
+          if ($manifest.legacy_latest) { $manifest.latest = $manifest.legacy_latest }
+          $pkg = Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $epoch = if ($null -ne $pkg.updateEpoch) { [int]$pkg.updateEpoch } else { 0 }
+          $manifest | Add-Member -NotePropertyName epoch -NotePropertyValue $epoch -Force
+          $manifest | Add-Member -NotePropertyName brand_latest -NotePropertyValue $env:version -Force
+          $manifest | Add-Member -NotePropertyName target -NotePropertyValue $env:version -Force
+          # released_at / manifest_version 已由 make-manifest 统一生成并递增一次。
+          $manifest.message = "鲸鲸 $env:version 已发布：下载安装包覆盖安装即可，data 与 config.json 不受影响。"
+          $popupSummary = (node scripts/release-notes.js $env:version --summary) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw '本版本的更新弹窗摘要缺失或格式错误，停止准备发布资产' }
+          $releaseDetails = (node scripts/release-notes.js $env:version) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw '本版本缺少详细更新说明，停止准备发布资产' }
+          $manifest | Add-Member -NotePropertyName release_notes -NotePropertyValue $popupSummary -Force
+          $manifest | Add-Member -NotePropertyName release_details -NotePropertyValue $releaseDetails -Force
+          $manifest | ConvertTo-Json -Depth 20 | Set-Content -Path $manifestPath -Encoding utf8NoBOM
+          Get-Content $manifestPath
+
+          foreach ($file in @($setup, $sums, $manifestPath, (Join-Path 'artifacts/setup' $packages.slim.name))) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Release 资产缺失：$file" }
+          }
+
+      # 不用 Actions 机器人创建公开 Release，避免与维护者的草稿重复。
+      # 维护者下载该资产包、核对 CI 和 SHA256 后，以自己的 GitHub 账号发布。
+      - name: 上传 Release 资产包（tag 触发）
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: whale-girl-release-windows-${{ steps.ver.outputs.version }}
+          path: |
+            artifacts/setup/*.exe
+            artifacts/setup/SHA256SUMS.txt
+            artifacts/setup/release-manifest.json
+          if-no-files-found: error
+          retention-days: 30

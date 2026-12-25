@@ -1,0 +1,132 @@
+<UserControl x:Class="WhaleLauncher.Views.PluginMarketPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent">
+    <Grid Margin="28,24,32,20">
+        <DockPanel x:Name="ListPanel">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                <Button x:Name="DocumentsToggle" DockPanel.Dock="Right" Content="文档（必看） ▾"
+                        Style="{StaticResource Ghost}" Click="OnToggleDocuments" Margin="8,0,0,0"
+                        AutomationProperties.Name="文档（必看）" AutomationProperties.HelpText="展开文档菜单" />
+                <Button x:Name="LocalInstallButton" DockPanel.Dock="Right" Content="从本地安装…" Style="{StaticResource Ghost}"
+                        Click="OnLocal" Margin="8,0,0,0" />
+                <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource Ghost}"
+                        Click="OnRefresh" Margin="8,0,0,0" />
+                <TextBlock Text="插件市场" Style="{StaticResource H1}" VerticalAlignment="Center" />
+            </DockPanel>
+            <Grid x:Name="MarketToolbar" DockPanel.Dock="Top">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="Discover" Content="发现" Style="{StaticResource Primary}" Click="OnDiscover" MinWidth="80" />
+                    <Button x:Name="Installed" Content="已安装" Style="{StaticResource Ghost}" Click="OnInstalled" Margin="8,0,0,0" MinWidth="80" />
+                    <Button x:Name="PluginsEnabledButton" Content="启用插件、人设与主题"
+                            Style="{StaticResource Ghost}" Click="OnPluginsEnabled" Margin="8,0,0,0"
+                            AutomationProperties.Name="启用插件、人设与主题" />
+                </StackPanel>
+                <WrapPanel x:Name="Categories" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="分类" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,10,4" />
+                    <Button Content="全部" Tag="" Style="{StaticResource Primary}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                    <Button Content="LV.0" Tag="level:0" Style="{StaticResource Ghost}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                    <Button Content="LV.1" Tag="level:1" Style="{StaticResource Ghost}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                    <Button Content="LV.2" Tag="level:2" Style="{StaticResource Ghost}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                    <Button Content="LV.3" Tag="level:3" Style="{StaticResource Ghost}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                    <Button Content="LV.4" Tag="level:4" Style="{StaticResource Ghost}" Click="OnCategory" Padding="12,6" Margin="0,0,6,4" />
+                </WrapPanel>
+                <Border Grid.Column="1" Width="228" Margin="10,0,0,0" VerticalAlignment="Center"
+                        BorderThickness="1" CornerRadius="{DynamicResource RadiusField}">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource FieldBg}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource FieldBorder}" />
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                    <Setter Property="BorderThickness" Value="2" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <Grid>
+                        <TextBox x:Name="Search" Style="{x:Null}" MinHeight="34" Padding="34,4,34,4"
+                                 Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Text}"
+                                 CaretBrush="{DynamicResource Text}" SelectionBrush="{DynamicResource Accent}"
+                                 FontSize="{DynamicResource FontSizeField}" TextAlignment="Left"
+                                 HorizontalContentAlignment="Left" VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="搜索插件" ToolTip="按插件名称、作者或简介搜索" TextChanged="OnSearch" />
+                        <Path x:Name="SearchIcon" Data="M8,2 A6,6 0 1 0 8,14 A6,6 0 1 0 8,2 M12.3,12.3 L17,17"
+                              Width="15" Height="15" Margin="10,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                              Stroke="{DynamicResource Muted}" StrokeThickness="1.6"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False" />
+                        <TextBlock x:Name="SearchPlaceholder" Text="搜索名称、作者或简介"
+                                   Foreground="{DynamicResource Muted}" FontSize="{DynamicResource FontSizeField}"
+                                   Margin="34,0,34,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   IsHitTestVisible="False" />
+                        <Button x:Name="SearchClear" Content="×" Style="{StaticResource TopBtn}" Width="24" Height="24"
+                                Padding="0" FontSize="15" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Margin="0,0,4,0" Click="OnClearSearch" Visibility="Collapsed"
+                                AutomationProperties.Name="清除搜索" ToolTip="清除搜索" />
+                    </Grid>
+                </Border>
+            </Grid>
+            <TextBlock x:Name="LegacyUpgradeStatus" DockPanel.Dock="Top" Style="{StaticResource Small}" Margin="0,6,0,8" TextWrapping="Wrap" Visibility="Collapsed" />
+            <TextBlock x:Name="Status" DockPanel.Dock="Top" Style="{StaticResource Small}" Margin="0,6,0,8" TextWrapping="Wrap" />
+            <ScrollViewer x:Name="MarketScroll" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                    <!-- 列定义由 PluginCardLayout 按实际可用宽度动态生成：
+                         这里写死列会退化成固定三列，只给卡片留 Margin 又会让列宽溢出。 -->
+                    <Grid x:Name="Cards"></Grid>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+
+        <DockPanel x:Name="DetailPanel" Visibility="Collapsed">
+            <Button DockPanel.Dock="Top" Content="← 返回插件市场" Style="{StaticResource Ghost}"
+                    HorizontalAlignment="Left" Click="OnBack" Margin="0,0,0,10" />
+            <!-- 详情/设置页会比窗口高（权限清单、settingsSchema 表单、README）：
+                 列表页有 MarketScroll，详情页原来没有滚动容器，超出的部分既看不到也滚不动。 -->
+            <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <ContentControl x:Name="DetailContent" HorizontalContentAlignment="Stretch"
+                                VerticalContentAlignment="Stretch" Margin="0,0,10,0" />
+            </ScrollViewer>
+        </DockPanel>
+
+        <!-- 文档从卡片改为按钮下拉菜单：文档越多越不该占用市场列表的纵向空间。 -->
+        <Popup x:Name="DocumentsMenu" PlacementTarget="{Binding ElementName=DocumentsToggle}"
+               Placement="Bottom" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True"
+               PopupAnimation="Fade" Opened="OnDocumentsOpened" Closed="OnDocumentsClosed">
+            <Border Background="{StaticResource PopupBg}" BorderBrush="{StaticResource CardBorder}"
+                    BorderThickness="1" CornerRadius="{StaticResource RadiusCard}" Padding="8" MinWidth="236">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.45" Color="#000000" />
+                </Border.Effect>
+                <StackPanel ButtonBase.Click="OnDocumentChosen">
+                    <TextBlock Text="安装与使用" Style="{StaticResource Label}" Margin="8,6,8,4" />
+                    <Button Content="下载与安装指南" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left"
+                            Click="OnDownloadGuide" Margin="0,2,0,0" />
+                    <Button Content="免责声明" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left"
+                            Click="OnDisclaimer" Margin="0,2,0,0" />
+                    <Border Height="1" Background="{StaticResource Line}" Margin="8,8" />
+                    <TextBlock Text="插件开发" Style="{StaticResource Label}" Margin="8,0,8,4" />
+                    <Button Content="下载插件作者 Skill" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left"
+                            Click="OnAuthorGuide" Margin="0,2,0,0" />
+                    <Border Height="1" Background="{StaticResource Line}" Margin="8,8" />
+                    <TextBlock Text="投稿与审核" Style="{StaticResource Label}" Margin="8,0,8,4" />
+                    <Button Content="插件市场规范" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left" Click="OnRulesGuide" Margin="0,2,0,0" />
+                    <Button Content="安全检测与溯源" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left"
+                            Click="OnSecurityGuide" Margin="0,2,0,6" />
+                </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- 首次进入的免责声明门禁：覆盖整页，确认前页面不可交互。 -->
+        <Grid x:Name="GateHost" Panel.ZIndex="200" Visibility="Collapsed" />
+    </Grid>
+</UserControl>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="认识鲸鲸 Whale Girl：有记忆、有个性的开源 AI 微信伙伴。下载 Windows 正式版与安卓测试版，探索社区插件，认识开发团队。">
+  <title>鲸鲸 Whale Girl — 住在微信里的开源 AI 伙伴</title>
+  <link rel="canonical" href="https://wgirl.zyyc.cc/">
+  <link rel="icon" href="./images/launcher-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="./images/launcher-icon.png">
+  <link rel="preload" as="image" media="(max-width: 760px)" href="./images/whale-summer-mobile.jpg" fetchpriority="high">
+  <script src="./theme.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./pages.css">
+  <link rel="stylesheet" href="./polish.css">
+  <link rel="stylesheet" href="./home.css">
+  <script src="./site-motion.js" defer></script>
+  <script src="./site.js" defer></script>
+  <script src="./motion.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳转到主要内容</a>
+  <header class="header">
+    <nav class="nav wrap" aria-label="主导航">
+      <a class="brand" href="#home" aria-label="鲸鲸首页"><img class="brand-icon" src="./images/launcher-icon.png" alt="" width="256" height="256"><span>鲸鲸 <span class="brand-en">Whale Girl</span></span></a>
+      <button class="menu-toggle icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="nav-links"><span></span><span></span></button>
+      <div class="nav-links" id="nav-links"><a href="./" aria-current="page">首页</a><a href="./downloads/">下载中心</a><a href="./guide/">使用教程</a><a href="./plugins/">插件市场</a><a href="./support/">支持我们</a><a href="./team/">团队</a></div>
+      <div class="nav-actions">
+        <a class="repo-star" href="https://github.com/Banan1cee/whale_girl" target="_blank" rel="noopener noreferrer" title="前往 GitHub 给鲸鲸点个 Star">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.05 6.25 6.9 1-5 4.86 1.18 6.89L12 17.75 5.87 21l1.18-6.89-5-4.86 6.9-1Z"/></svg>
+          Star<!-- hub:stars --><!-- /hub:stars -->
+        </a>
+        <button id="theme-toggle" class="icon-button" aria-label="切换明暗主题"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg></button><a class="button small" href="./downloads/">免费下载 <span aria-hidden="true">↗</span></a></div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="welcome" id="home" aria-labelledby="welcome-title">
+      <picture class="hero-art seaside" aria-hidden="true">
+        <source media="(max-width: 760px)" type="image/jpeg" srcset="./images/whale-summer-mobile.jpg">
+        <img src="./images/whale-summer.webp" width="1902" height="827" alt="" fetchpriority="high">
+      </picture>
+      <div class="welcome-inner wrap">
+        <a class="version-link" href="#updates"><i></i><!-- release:hero -->探索最新版本<!-- /release:hero --><span aria-hidden="true">→</span></a>
+        <h1 id="welcome-title">嗨，我是<span data-whale-mark>鲸鲸</span></h1>
+        <p class="intro-line">住在微信里的开源 AI 伙伴</p>
+        <p class="intro-detail">记得你随口说过的小事，偶尔也会跟你斗嘴。<br>想说点什么，给我发条微信就好。</p>
+        <div class="welcome-links">
+          <a class="button" href="./downloads/">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4 11 2.8V11H2Zm11-1.5L22 1v10h-9ZM2 13h9v8.2L2 20Zm11 0h9v10l-9-1.5Z"/></svg>
+            下载 Windows 版
+          </a>
+          <a class="button secondary" href="./guide/#install">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+            安装教程
+          </a>
+        </div>
+        <p class="platform">Windows 10 / 11 <b>·</b> 免费开源 <b>·</b> 本地运行</p>
+        <a class="android-entry" href="./downloads/#android">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>
+          下载安卓版 <span>正在测试</span><b aria-hidden="true">→</b>
+        </a>
+      </div>
+    </section>
+
+    <section id="homecoming" class="homecoming wrap" aria-labelledby="letter-title">
+      <div class="letter-heading">
+        <p>写给陪鲸鲸一路走来的你</p>
+        <h2 id="letter-title">鲸鲸回家了</h2>
+        <a href="https://github.com/Banan1cee/whale_girl">前往已恢复的主仓库 <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="letter-copy">
+        <p>仓库打不开的那段时间，我心里其实挺没底的。换了地址，我不知道还有多少人能找到鲸鲸，也不知道大家还愿不愿意陪我继续折腾这条鱼。</p>
+        <p>这段时间，我最想谢谢的，是那些遇到问题之后还愿意回来告诉我一声的朋友。有时候我以为修好了，你们装上补丁，试了几轮，又带着截图和日志回来，告诉我第一条能发了，过一会儿还是会卡。还有人在群里帮新人找安装包、一步步教他们配置，也有人跟到临时仓库，继续写代码、提 PR。</p>
+        <p>大家明明只是想养条鱼，最后却陪我一起修了这么久的鱼。谢谢你们这段时间的不离不弃。</p>
+        <p>今天终于把鲸鲸接回来了。能重新打开这个仓库，我很开心。更开心的是，回来还能见到你们。</p>
+        <p class="letter-signature">—— Banan1cee</p>
+      </div>
+    </section>
+
+    <section class="highlights wrap" id="features" aria-label="鲸鲸的功能">
+      <div class="highlights-list" id="story">
+        <article class="story-caption">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11c0 4.4-3.9 8-8.7 8a10 10 0 0 1-4.1-.9L3 20l1.4-4.8A7.5 7.5 0 0 1 3 11c0-4.4 3.9-8 8.8-8s8.7 3.6 8.7 8Z"/><path d="M8.3 10.2v.3m7-.3v.3m-5.7 2.4q2.2 2.1 4.4 0"/></svg>
+          <h2>聊得来</h2>
+          <p>私聊能接着上次的话题，群里喊声「鲸鲸」，她也会搭话。</p>
+        </article>
+        <article class="story-caption">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm-2 14h16M8 8.3c0-2.4 2.8-2.9 4-1.1 1.2-1.8 4-1.3 4 1.1 0 2-2.2 3.4-4 4.8-1.8-1.4-4-2.8-4-4.8Z"/></svg>
+          <h2>记得住</h2>
+          <p>你说过的偏好，鲸鲸会记在本地。下次聊天，就不用从头说起。</p>
+        </article>
+        <article class="story-caption">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.9 6.3 2 7.6 8 9-6 1.4-7.1 2.7-8 9-.9-6.3-2-7.6-8-9 6-1.4 7.1-2.7 8-9ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5"/></svg>
+          <h2>有个性</h2>
+          <p>选个喜欢的人设，改改她的语气，再配上专属的声音和表情包。</p>
+        </article>
+      </div>
+    </section>
+    <div class="home-overview wrap"><!-- hub:overview --><p>下载正式版，发现社区插件，认识开发团队。</p><!-- /hub:overview --></div>
+
+    <section class="updates-section" id="updates"><div class="wrap">
+      <div class="section-heading reveal"><div><h2>最近更新</h2></div><a class="text-link" href="./downloads/">全部发行版本 <span aria-hidden="true">↗</span></a></div>
+      <article class="report-card reveal">
+        <div class="report-art" aria-hidden="true"><span class="report-kicker">WHALE GIRL / RELEASE NOTES</span><span class="report-version"><!-- release:version -->Release<!-- /release:version --></span><div class="report-ring"></div><span class="overline">SMALL DETAILS.<br>BIG DIFFERENCE.</span></div>
+        <div class="report-copy"><span class="tag">最新正式发行</span><h3><!-- release:title -->鲸鲸版本更新<!-- /release:title --></h3><p><!-- release:summary -->到 GitHub 查看最新正式版本与更新说明。<!-- /release:summary --></p><button class="text-link" data-article="report">阅读这次更新 <span aria-hidden="true">↗</span></button></div>
+      </article>
+      <div class="release-list reveal">
+        <div class="release-head"><p class="eyebrow">RECENT RELEASES</p><span>最近三个发行版本</span></div>
+        <!-- release:rows -->
+        <p class="fine-print">前往 GitHub 查看发行记录。</p>
+        <!-- /release:rows -->
+      </div>
+    </div></section>
+
+
+    <section class="section wrap" id="plugins"><div class="section-heading reveal"><div><h2>社区插件</h2></div><a class="text-link" href="./plugins/">探索插件市场 <span aria-hidden="true">↗</span></a></div><!-- hub:plugins --><p>发现社区创作的人设、工具与消息插件。</p><!-- /hub:plugins --></section>
+
+    <section class="section wrap" id="team"><div class="section-heading reveal"><div><h2>团队成员</h2></div><a class="text-link" href="./team/">听听我们的寄语 <span aria-hidden="true">↗</span></a></div><!-- hub:team --><p>不同的分工，同一个心愿。</p><!-- /hub:team --></section>
+
+    <section class="wrap supporters" id="supporters" aria-labelledby="supporters-title">
+      <div class="supporters-heading">
+        <div>
+          <h2 id="supporters-title">谢谢你们，陪鲸鲸一起长大</h2>
+          <p>感谢每一位在爱发电支持鲸鲸的朋友，也谢谢选择匿名的你。</p>
+        </div>
+        <a class="text-link" href="https://ifdian.net/a/Banan1ce?tab=sponsor" target="_blank" rel="noopener noreferrer">爱发电公开榜单 <span aria-hidden="true">↗</span></a>
+      </div>
+      <!-- hub:supporters --><p class="supporters-note">名单暂未同步，可前往爱发电查看公开榜单。</p><!-- /hub:supporters -->
+    </section>
+    <section class="wrap home-support"><div><h2>支持鲸鲸</h2><p>分享使用体验、反馈问题，或为团队的开发工作提供赞助。</p></div><a class="button secondary" href="./support/">支持团队创作 <span aria-hidden="true">↗</span></a></section>
+
+    <section class="download-section" id="download"><div class="download-glow" aria-hidden="true"></div><div class="wrap reveal"><h2>把鲸鲸带到微信里</h2><a class="button download-button" href="./downloads/"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m2 4 9-1v8H2Zm11-1 9-1v9h-9ZM2 13h9v8l-9-1Zm11 0h9v9l-9-1Z"/></svg>下载 Windows 版 <span aria-hidden="true">↗</span></a><span class="download-meta">Windows 10 / 11 · 开源 · AGPL-3.0 · 官方 GitHub Releases</span><div class="download-notes"><p>在下载中心选择正式发行版本和对应安装包。你需要准备已登录的微信账号与模型 API Key，模型服务可能另行收费。</p><a href="./downloads/">查看完整下载历史 ↗</a><a href="./guide/">使用教程 ↗</a><a id="phone-control" href="./guide/#phone-control">手机远程控制 ↗</a><a href="https://github.com/Banan1cee/whale_girl" target="_blank" rel="noopener noreferrer">从源码开始 ↗</a></div></div></section>
+
+    <section class="about-section wrap" id="about"><div><p class="eyebrow">OPEN BY NATURE</p><h2>关于鲸鲸。</h2><p>Whale Girl 是一个开源 AI 微信陪伴项目。支持 DeepSeek、GLM、Qwen、本地 Ollama 和兼容 OpenAI 接口的模型。你可以用桌面启动器管理对话、记忆和联网搜索。</p><p class="fine-print">图标原创角色作者：上善无形；本项目图标为二创作品。</p></div><div class="about-facts"><div><span>许可证</span><strong>AGPL-3.0</strong></div><div><span>内核</span><strong>Node.js · 零 npm 运行时依赖</strong></div><div><span>桌面端</span><strong>Windows · WPF</strong></div><div><span>记忆存储</span><strong>本地保存，由你管理</strong></div></div></section>
+    <!-- hub:thanks --><p class="thanks-line wrap">感谢每一位为鲸鲸贡献代码、提交问题、分享建议、参与测试和完善文档的朋友。</p><!-- /hub:thanks -->
+  </main>
+  <footer class="footer wrap"><div class="footer-top"><a class="brand" href="#home"><img class="brand-icon" src="./images/launcher-icon.png" alt="" width="256" height="256">鲸鲸 <span class="brand-en">Whale Girl</span></a><span>A little whale in your digital world.</span><a href="https://github.com/Banan1cee/whale_girl" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div><div class="footer-bottom"><span>© <span id="year">2026</span> Whale Girl. 开源，让美好继续发生。</span><div><a href="#supporters">打赏致谢</a><a href="./support/transparency/">打赏公示</a><a href="https://github.com/Banan1cee/whale_girl/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer">隐私说明</a><a href="https://github.com/Banan1cee/whale_girl/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">开源许可</a><a href="#home">回到顶部 ↑</a></div></div></footer>
+  <dialog id="article-dialog" aria-labelledby="article-title">
+    <div class="dialog-top"><span class="eyebrow">RELEASE NOTES</span><button class="icon-button" id="close-dialog" aria-label="关闭更新报告">×</button></div>
+    <h2 id="article-title"><!-- release:dialog-title -->鲸鲸版本更新<!-- /release:dialog-title --></h2>
+    <!-- release:dialog-notes --><p>完整更新说明见 GitHub。</p><!-- /release:dialog-notes -->
+    <!-- release:dialog-link --><a class="button" href="https://github.com/Banan1cee/whale_girl/releases/latest" target="_blank" rel="noopener noreferrer">查看完整更新说明 ↗</a><!-- /release:dialog-link -->
+  </dialog>
+</body>
+</html>

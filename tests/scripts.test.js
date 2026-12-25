@@ -1,0 +1,232 @@
+'use strict';
+
+/**
+ * 启动与维护脚本检查。
+ *
+ * 原来这里还有一条「所有启动脚本必须是 CRLF」：cmd 对 LF 换行会报「命令语法不正确」。
+ * 根目录启动脚本全部删除后，问题只剩 PowerShell 的 .ps1，而仓库里 .ps1 本来就有
+ * 混用换行（PowerShell 5.1 能正常读），所以这条约束去掉了 —— 不再拿它卡 CI。
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const root = path.resolve(__dirname, '..');
+
+test('启动脚本会清掉失效的本机代理（否则所有模型请求都连不上）', () => {
+  const ps1 = fs.readFileSync(path.join(root, 'scripts', 'start.ps1'), 'utf8');
+  assert.match(ps1, /HTTPS_PROXY/, 'start.ps1 要处理 HTTPS_PROXY');
+  assert.match(ps1, /Remove-Item "env:/, '要真的删掉代理环境变量');
+  assert.match(ps1, /NO_PROXY/);
+  assert.ok(fs.existsSync(path.join(root, 'scripts', 'stop-all.ps1')), '缺少 scripts\\stop-all.ps1');
+});
+
+test('start.ps1 必须是带 BOM 的 UTF-8（否则中文会让 PowerShell 解析失败）', () => {
+  const p = path.join(root, 'scripts', 'start.ps1');
+  const buf = fs.readFileSync(p);
+  assert.equal(buf[0], 0xef, 'start.ps1 缺 BOM，PowerShell 5.1 会解析中文失败');
+  assert.equal(buf[1], 0xbb);
+  assert.equal(buf[2], 0xbf);
+});
+
+test('优先用包里自带的 runtime\\node.exe（用户不用装 Node）', () => {
+  const ps1 = fs.readFileSync(path.join(root, 'scripts', 'start.ps1'), 'utf8');
+  assert.match(ps1, /runtime\\node\.exe/, '要支持包内运行时');
+  assert.match(ps1, /包内 runtime/, '要标明来源');
+  // 包内运行时必须排在 PATH 检测之前
+  const bundledAt = ps1.indexOf('runtime\\node.exe');
+  const pathAt = ps1.indexOf("From = 'PATH'");
+  assert.ok(bundledAt > 0 && pathAt > bundledAt, '包内运行时应该先于 PATH 被选中');
+});
+
+test('stop-all.ps1 会写暂停标记，并覆盖服务/桥接/守护', () => {
+  const ps1 = fs.readFileSync(path.join(root, 'scripts', 'stop-all.ps1'), 'utf8');
+  assert.match(ps1, /PAUSED/, '必须写 data\\PAUSED，否则启动器会把桥接重新拉起来');
+  assert.match(ps1, /bridge\\__main__\.py/);
+  assert.match(ps1, /server\.js/);
+  assert.match(ps1, /python/, '要按 python.exe 找桥接进程');
+  assert.match(ps1, /server-port\.txt/, 'HTTP 服务必须读取本目录的实际监听端口');
+  assert.doesNotMatch(ps1, /\$port\s*=\s*8787\b/, '没有端口记录时不能猜测本地内核地址');
+  assert.match(ps1, /if \(-not \$port\) \{ throw [^}]*启动器/, '本地 IPC 应提示从启动器停止');
+});
+
+/* ---------------- 维护脚本（部署 / 出包） ---------------- */
+
+test('部署与出包脚本存在，且是带 BOM 的 UTF-8（否则 PowerShell 5.1 解析中文会报错）', () => {
+  for (const rel of ['scripts/deploy.ps1', 'scripts/build-release.ps1']) {
+    const p = path.join(root, rel);
+    assert.ok(fs.existsSync(p), '缺少 ' + rel);
+    const buf = fs.readFileSync(p);
+    assert.equal(buf[0], 0xef, rel + ' 缺 BOM');
+    assert.equal(buf[1], 0xbb);
+    assert.equal(buf[2], 0xbf);
+  }
+});
+
+test('部署脚本只同步代码，绝不覆盖运行数据', () => {
+  const text = fs.readFileSync(path.join(root, 'scripts', 'deploy.ps1'), 'utf8');
+  assert.match(text, /robocopy/);
+  assert.match(text, /'data'/, '要把 data 排除掉');
+  assert.match(text, /'config\.json'/, '要把 config.json 排除掉');
+  assert.match(text, /'runtime'/, '要把 runtime 排除掉');
+  assert.match(text, /Get-FileHash/, '要有哈希校验，防止「改了但没过去」');
+});
+
+test('出包脚本会跑测试与发布自检，并从 zip 里复核内容', () => {
+  const text = fs.readFileSync(path.join(root, 'scripts', 'build-release.ps1'), 'utf8');
+  assert.match(text, /--test/, '要先跑测试');
+  assert.match(text, /release-check\.js' --release|release-check\.js --release/, '要跑发布自检');
+  assert.match(text, /ZipFile/, '要从 zip 里读文件复核');
+  assert.match(text, /src\/http\/routes\/vision\.js/, '要从 zip 里复核看图接口真的在包里（3.0.3 事故）');
+});
+
+test('桥接会定时发心跳，启动器才看得到「桥接在线 / UIA 不可用」', () => {
+  const bridge = require('./helpers/bridge-source');
+  assert.match(bridge, /def bridge_heartbeat/);
+  assert.match(bridge, /\/api\/bridge\/heartbeat/);
+  assert.match(bridge, /response\.raise_for_status\(\)/, 'HTTP 拒绝不能算作心跳成功');
+  assert.match(bridge, /UIA_CACHE(?:\.get\(['"]u['"]\)|\[['"]u['"]\])/);
+  assert.match(bridge, /['"]rest['"]: resting/, 'rest 字段还要继续上报（前端在读）');
+  assert.match(bridge, /time\.sleep\(20\)/, '20 秒一次');
+});
+/* ---------------- 重置全部 = 恢复出厂 ---------------- */
+
+test('恢复出厂只剩 scripts\\factory-reset.ps1 一条路，且支持 -Yes 免交互', () => {
+  const p = path.join(root, 'scripts', 'factory-reset.ps1');
+  assert.ok(fs.existsSync(p), '缺少 scripts\\factory-reset.ps1');
+  const text = fs.readFileSync(p, 'utf8');
+  assert.match(text, /\[switch\]\$Yes/, '要能 -Yes 跳过交互确认（启动器与自检都靠它）');
+  assert.match(text, /factory-reset|恢复出厂/i, '脚本要说明自己做什么');
+});
+
+test('恢复出厂会备份、清空 data/config、并用示例重建', () => {
+  const p = path.join(root, 'scripts', 'factory-reset.ps1');
+  assert.ok(fs.existsSync(p), '缺少 scripts/factory-reset.ps1');
+  const buf = fs.readFileSync(p);
+  assert.equal(buf[0], 0xef, '必须带 BOM，否则 PowerShell 5.1 解析中文会报错');
+  const text = fs.readFileSync(p, 'utf8');
+  assert.match(text, /RESET/, '要有二次确认');
+  assert.match(text, /backup\\reset-|backup', 'reset-|\\backup\\/, '要备份到 backup\\reset-…');
+  assert.match(text, /stop-all\.ps1/, '先停进程再动文件');
+  assert.match(text, /\$targets = @\('data', 'config\.json', 'wechatauto_db', 'wechatauto_logs', 'debug\.log'\)/, '要清空这些运行数据');
+  assert.match(text, /config\.example\.json/, '要用出厂配置重建 config.json');
+  assert.doesNotMatch(text, /'src'|'web'|'runtime'/, '不能删程序本体');
+});
+
+test('版本号工具存在，且 release-check 会拦「重复/跳号/空条目」', () => {
+  assert.ok(fs.existsSync(path.join(root, 'scripts', 'bump-version.js')), '缺少 scripts/bump-version.js');
+  const bump = fs.readFileSync(path.join(root, 'scripts', 'bump-version.js'), 'utf8');
+  assert.match(bump, /--level=/, '支持 patch/minor/hotfix/major');
+  assert.match(bump, /hotfix/, '支持第四位紧急热修');
+  assert.match(bump, /CHANGELOG/, '要写 CHANGELOG');
+  const rc = fs.readFileSync(path.join(root, 'scripts', 'release-check.js'), 'utf8');
+  assert.match(rc, /CHANGELOG 没有重复版本号/);
+  assert.match(rc, /版本号连续（不跳号）/);
+  assert.match(rc, /每个版本都有说明内容/);
+  assert.match(rc, /次版本号只用于新增功能/);
+  assert.match(rc, /紧急热修版本必须跟在同一条已发布版本后/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.bump, 'node scripts/bump-version.js');
+});
+
+/**
+ * 出包前必须自动扫个人信息。
+ * 3.3.0 出包时靠人工扫才发现三处泄漏：BUGS.md 写了真实用户目录、
+ * 维护手册把禁用串原文列了出来、出包脚本默认目录写死用户名。
+ * 现在做成硬检查，命中就不许出包。
+ */
+test('发布自检会扫个人信息（密钥 / 真实 wxid / 群号 / 手机号 / 邮箱 / 二进制路径）', () => {
+  const rc = fs.readFileSync(path.join(root, 'scripts', 'release-check.js'), 'utf8');
+  assert.match(rc, /没有个人信息/, '要有这项检查');
+  assert.match(rc, /require\('\.\/privacy-scan'\)/, '规则统一放 privacy-scan，别在自检里另写一份');
+
+  const ps = fs.readFileSync(path.join(root, 'scripts', 'privacy-scan.js'), 'utf8');
+  assert.match(ps, /sk-\[A-Za-z0-9\]\{16,\}/, '密钥要扫');
+  assert.match(ps, /wxid_\[a-z0-9\]\{12,\}/, '裸 wxid 要扫');
+  assert.match(ps, /wxid_\[a-z0-9\]\{6,\}_\[a-z0-9\]\{4\}/, '带 4 位目录后缀的小号目录名要扫');
+  assert.match(ps, /\\d\{9,\}@chatroom/, '真实群号要扫');
+  assert.match(ps, /1\[3-9\]\\d\{9\}/, '手机号要扫');
+  assert.match(ps, /process\.env\.USERNAME/, '按本机真实用户名判断，别把所有中文都算泄漏');
+  assert.match(ps, /USERPROFILE/, 'USERPROFILE 的目录名也算');
+  assert.match(ps, /looksPlanted/, '占位 wxid 要跳过，否则 CI 必红');
+  assert.match(ps, /C:\\\\Users\\\\/, '二进制里的调试路径要扫');
+  assert.match(ps, /raw\\.githubusercontent/, '二进制里的源码托管链接要扫');
+});
+
+test('安装包只在第二位版本号增加（新增功能）时构建', () => {
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/installer.yml'), 'utf8');
+  assert.match(wf, /version-gate/, 'installer.yml 缺少版本判断 job');
+  assert.match(wf, /needs:\s*version-gate/, 'installer job 没有依赖版本判断');
+  assert.match(wf, /"\$head_minor"\s+-gt\s+"\$base_minor"/, 'PR 只有次版本增加时才应构建安装包');
+  assert.match(wf, /github\.event_name.*pull_request/, '只在 PR 上做次版本判断');
+
+  // 版本判断只读 package.json，不该占 Windows 并发槽（PR 排队 15 分钟会被直接取消）。
+  const gateStart = wf.indexOf('version-gate:');
+  const gateEnd = wf.indexOf('installer:', gateStart);
+  assert.ok(gateStart > 0 && gateEnd > gateStart, 'installer.yml 里找不到 version-gate job');
+  const gate = wf.slice(gateStart, gateEnd);
+  assert.match(gate, /runs-on:\s*ubuntu-latest/, 'version-gate 要跑在 ubuntu-latest');
+  assert.doesNotMatch(gate, /shell:\s*pwsh/, 'version-gate 不能再用 PowerShell');
+});
+
+test('旧版引用回复配置在启动和热更新后不再改变发送路径', () => {
+  const bundled = path.join(root, 'runtime/python/python.exe');
+  const python = process.env.WHALE_TEST_PYTHON || (fs.existsSync(bundled) ? bundled : 'python');
+  const behavior = spawnSync(python, ['-B', path.join(root, 'tests/test_refactor_t13_runtime.py'),
+    'DefaultSafetyTests.test_removed_quote_setting_is_ignored_at_startup_and_reload',
+    'DefaultSafetyTests.test_account_guard_still_blocks_plain_text_send'], {
+    cwd: root, encoding: 'utf8', timeout: 30000,
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.ifError(behavior.error);
+  assert.equal(behavior.status, 0, behavior.stdout + behavior.stderr);
+  assert.match(behavior.stderr, /Ran 2 tests/, '必须实际执行启动、热重载和发送账号闸回归');
+  assert.match(behavior.stderr, /(?:^|\r?\n)OK(?:\r?\n|$)/);
+  const example = JSON.parse(fs.readFileSync(path.join(root, 'config', 'config.example.json'), 'utf8').replace(/^\uFEFF/, ''));
+  assert.equal(Object.hasOwn(example.wechat, 'quoteReply'), false);
+});
+
+test('桥接启动失败要区分「缺 VC++ 运行库」和「缺 pip 包」', () => {
+  const bridge = require('./helpers/bridge-source');
+  assert.match(bridge, /_dll_issue/, '要有 DLL 判定');
+  assert.match(bridge, /vc_redist/, '缺 DLL 时要引导装 VC++ 运行库');
+  assert.match(bridge, /Windows Server 默认不装 MFC/, '要点明 Server 的情况');
+});
+
+test('打开微信数据库要有超时，不能一直卡着不监听', () => {
+  const bridge = require('./helpers/bridge-source');
+  assert.match(bridge, /_open_db_with_timeout/, 'DB 初始化要包超时');
+  assert.match(bridge, /卡住超过 90 秒/, '超时要明确告诉用户');
+});
+
+test('桥接起来后写就绪文件（用来判断「起来了但没监听」）', () => {
+  const bridge = require('./helpers/bridge-source');
+  assert.match(bridge, /bridge-ready\.json/);
+});
+
+test('发行包自带 ffmpeg（微信 4.x 图片是 wxHEVC，没它看不了图）', () => {
+  const probe = path.join(root, 'runtime', 'ffmpeg', 'bin', 'ffmpeg.exe');
+  if (!fs.existsSync(probe)) {
+    // 源码树没有 runtime，跳过（发行包才带）
+    return;
+  }
+  assert.ok(fs.statSync(probe).size > 10 * 1024 * 1024, 'ffmpeg.exe 应该是完整二进制');
+});
+
+test('服务把实际端口写盘，桥接优先读（换端口不至于满屏积极拒绝）', () => {
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(server, /server-port\.txt/, '服务要写实际端口');
+  const bridgeConfig = fs.readFileSync(path.join(root, 'bridge', 'config.py'), 'utf8');
+  assert.match(bridgeConfig, /server-port\.txt/, '桥接要优先读它');
+});
+
+test('桥接启动前等服务就绪，连接中断要节流并给明确提示', () => {
+  const bridge = require('./helpers/bridge-source');
+  assert.match(bridge, /def wait_for_server/, '要有等待服务就绪');
+  assert.match(bridge, /wait_for_server\(bot_url/, '监听前要调用');
+  assert.match(bridge, /conn-refused/, '积极拒绝要走节流');
+  assert.match(bridge, /已连上鲸鲸服务/, '恢复连接时打一条');
+});

@@ -1,0 +1,217 @@
+name: tests
+
+# 只跑测试与编译，不需要密钥、微信或外部业务服务：
+# Flutter SDK 与 Pub 依赖由 CI 下载，发消息、看图、API Key 相关用例都使用 mock。
+#
+# 独立回归并行运行；单个套件失败也不取消其他套件，最后统一汇总。
+# 在 Windows 验证 Node、Python 桥接（含 WinRT）和正式 Flutter 启动器。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+  # 统一 UTF-8：CI 机器是英文区域（cp1252），中文断言消息和文件读写都靠这个。
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  checks:
+    name: 回归 (${{ matrix.suite }})
+    # 必须是 Windows：Node 回归会启动 Python 并按 Windows 语义探测路径，
+    # Flutter 的 Windows 启动器也在此验证。
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [node, python, flutter]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: 判断 PR 受影响模块
+        id: changed
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $files = @(git diff --name-only ${{ github.event.pull_request.base.sha }} HEAD)
+          if ($LASTEXITCODE -ne 0) { throw '无法判断 PR 改动' }
+          $ciChanged = $files -match '^(\.github/workflows/tests\.yml|scripts/test-tasks\.(js|json))$'
+          function Matches([string[]]$patterns) {
+            if ($ciChanged) { return 'true' }
+            foreach ($file in $files) {
+              foreach ($pattern in $patterns) {
+                if ($file -match $pattern) { return 'true' }
+              }
+            }
+            return 'false'
+          }
+          $python = Matches @('^bridge/', '^vendor/wechatauto/', '\.py$', 'requirements.*\.txt$')
+          $flutter = Matches @('^launcher_flutter/', '^release-manifest\.json$', '^protocol\.json$', '^index(?:-v5)?\.json$', '^plugins/', '^config/', '^src/http/', '^src/infra/config', '^src/services/(settings|launcher|plugin|unifiedPlugin|agentPlugin|groupIdle|features/personaSettings)', '^bridge/', '^scripts/(update|migrate|tools/uia-diag)', '^server\.js$')
+          foreach ($pair in @{
+            python = $python; flutter = $flutter
+          }.GetEnumerator()) {
+            "$($pair.Key)=$($pair.Value)" >> $env:GITHUB_OUTPUT
+          }
+
+      # 不能低于 22：npm test 里的 node --test "tests/*.test.js" 的 glob 要 21+ 才会展开。
+      # 也不能开 setup-node 的 cache：项目零依赖，没有 lock 文件。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+
+      - uses: actions/setup-python@v5
+        if: matrix.suite == 'node' || matrix.suite == 'python'
+        with:
+          python-version: '3.12'
+
+      - name: 准备 Flutter 3.50.2
+        id: flutter-sdk
+        if: always() && matrix.suite == 'flutter' && (github.event_name != 'pull_request' || steps.changed.outputs.flutter == 'true')
+        shell: pwsh
+        run: |
+          $flutter = & launcher_flutter/scripts/setup-windows-ci.ps1 -Version $env:FLUTTER_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Flutter SDK 准备失败：$LASTEXITCODE" }
+          if (-not $flutter -or -not (Test-Path -LiteralPath $flutter -PathType Leaf)) {
+            throw "Flutter SDK 路径无效：$flutter"
+          }
+          "FLUTTER_BIN=$flutter" >> $env:GITHUB_ENV
+
+      # 安装只发生在临时 CI 镜像；本地 runner 只核验依赖，不擅自安装。
+      - name: Python 依赖（Node / Python 桥接回归）
+        if: always() && (matrix.suite == 'node' || matrix.suite == 'python')
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check --quiet numpy pillow cryptography requests
+      - name: 准备 actionlint（检查由共用任务执行）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: |
+          $ver = '1.7.12'
+          $name = "actionlint_${ver}_windows_amd64.zip"
+          $urls = @(
+            "https://github.com/rhysd/actionlint/releases/download/v$ver/$name",
+            "https://gh-proxy.com/https://github.com/rhysd/actionlint/releases/download/v$ver/$name",
+            "https://ghproxy.net/https://github.com/rhysd/actionlint/releases/download/v$ver/$name"
+          )
+          $zip = Join-Path $env:RUNNER_TEMP "actionlint-$ver.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "actionlint-$ver"
+          $downloaded = $false
+          foreach ($url in $urls) {
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+              if (Test-Path $zip) { Remove-Item $zip -Force }
+              & curl.exe -L --fail --silent --show-error --retry 1 --connect-timeout 20 --max-time 180 -o $zip $url
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $zip) -and (Get-Item $zip).Length -gt 0) {
+                $downloaded = $true
+                break
+              }
+              Write-Output "actionlint 下载失败（第 $attempt 次）：$url"
+              if ($attempt -lt 2) { Start-Sleep -Seconds 5 }
+            }
+            if ($downloaded) { break }
+          }
+          if (-not $downloaded) {
+            # 未检查不能报告成功；保留失败供 always 汇总。
+            Write-Output '::error title=actionlint::下载 actionlint 失败，workflow 静态检查未完成'
+            exit 1
+          }
+          try { Expand-Archive -Path $zip -DestinationPath $dir -Force }
+          catch {
+            Write-Output "::error title=actionlint::actionlint 包解压失败，静态检查未完成：$($_.Exception.Message)"
+            exit 1
+          }
+          $actionlint = Join-Path $dir 'actionlint.exe'
+          "ACTIONLINT_PATH=$actionlint" >> $env:GITHUB_ENV
+
+      - name: 环境版本
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task environment --report artifacts/test-tasks/environment.json
+
+      - name: workflow 静态检查（actionlint）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task actionlint --report artifacts/test-tasks/actionlint.json
+
+      - name: 分层依赖（谁可以 require 谁）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task layers --report artifacts/test-tasks/layers.json
+
+      - name: 发布自检
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task release-check --report artifacts/test-tasks/release-check.json
+
+      - name: 隐私扫描（文本 + 二进制）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task privacy --report artifacts/test-tasks/privacy.json
+
+      - name: Python 测试依赖核验
+        if: always() && (matrix.suite == 'node' || matrix.suite == 'python')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task python-dependencies --report artifacts/test-tasks/python-dependencies.json
+
+      - name: Node 单元测试（零 npm 依赖，含 Python 桥接回归）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task node-tests --report artifacts/test-tasks/node-tests.json
+
+      - name: Python 单元测试
+        if: always() && matrix.suite == 'python' && (github.event_name != 'pull_request' || steps.changed.outputs.python == 'true')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task python-tests --report artifacts/test-tasks/python-tests.json
+
+      - name: 桥接自检（零焦点发送 / 消息调度）
+        if: always() && matrix.suite == 'python' && (github.event_name != 'pull_request' || steps.changed.outputs.python == 'true')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task bridge-selftests --report artifacts/test-tasks/bridge-selftests.json
+
+      - name: 启动冒烟（--doctor）
+        if: always() && matrix.suite == 'node'
+        shell: pwsh
+        run: node scripts/test-tasks.js --task doctor --report artifacts/test-tasks/doctor.json
+
+      - name: Flutter 静态分析
+        if: always() && matrix.suite == 'flutter' && (github.event_name != 'pull_request' || steps.changed.outputs.flutter == 'true')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task flutter-analyze --report artifacts/test-tasks/flutter-analyze.json
+
+      - name: Flutter 单元与组件回归
+        if: always() && matrix.suite == 'flutter' && (github.event_name != 'pull_request' || steps.changed.outputs.flutter == 'true')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task flutter-test --report artifacts/test-tasks/flutter-test.json
+
+      - name: Flutter 资源编译检查
+        if: always() && matrix.suite == 'flutter' && (github.event_name != 'pull_request' || steps.changed.outputs.flutter == 'true')
+        shell: pwsh
+        run: node scripts/test-tasks.js --task launcher-build --report artifacts/test-tasks/launcher-build.json
+
+  # 必需检查名保持不变：分支保护引用的是「测试 / 分层 / 编译」，
+  # 所以用这个只做汇总的 job 收口，子 job 的名字可以随便改。
+  gate:
+    name: 测试 / 分层 / 编译
+    needs: [checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 汇总子任务结果
+        run: |
+          echo "单元与启动器回归: ${{ needs.checks.result }}"
+          if [ "${{ needs.checks.result }}" != "success" ]; then
+            echo "::error title=测试 / 分层 / 编译::单元与启动器回归未通过，见上面的 checks job"
+            exit 1
+          fi

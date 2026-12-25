@@ -1,0 +1,130 @@
+name: build
+
+# 只产出正式 Flutter 启动器，不做测试（测试在 tests.yml）。
+# 目的是让「CI 构建的 Release」和「本地发布」行为一致，为后续签名做准备。
+#   手动触发：Actions → build → Run workflow
+#   打 tag 触发：git tag windows-v4.5.0 && git push origin windows-v4.5.0
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: '本次构建说明（可选）'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'windows-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+
+jobs:
+  publish:
+    name: 构建 Flutter 启动器
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+
+      - name: 解析版本号
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $platformArgs = @('windows')
+          if ($env:REF_TYPE -eq 'tag') { $platformArgs += @('--tag', $env:REF_NAME) }
+          $metaJson = node scripts/platform-version.js @platformArgs
+          if ($LASTEXITCODE -ne 0) { throw 'tag 与 package.json 不一致或版本无效' }
+          $meta = $metaJson | ConvertFrom-Json
+          "version=$($meta.version)" >> $env:GITHUB_ENV
+          Write-Output "本次版本：$($meta.version)"
+
+      - name: 准备 Flutter 3.50.2
+        id: flutter-sdk
+        shell: pwsh
+        run: |
+          $flutter = & launcher_flutter/scripts/setup-windows-ci.ps1 -Version $env:FLUTTER_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Flutter SDK 准备失败：$LASTEXITCODE" }
+          if (-not $flutter -or -not (Test-Path -LiteralPath $flutter -PathType Leaf)) {
+            throw "Flutter SDK 路径无效：$flutter"
+          }
+          "FLUTTER_BIN=$flutter" >> $env:GITHUB_ENV
+          Write-Output "Flutter SDK：$flutter"
+
+      - name: 构建 Flutter Windows Release
+        shell: pwsh
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+          CL: /MP4
+        run: |
+          pwsh -NoProfile -File launcher_flutter/scripts/build-windows.ps1 `
+            -Version $env:version `
+            -Flutter $env:FLUTTER_BIN `
+            -VerboseBuild
+          if ($LASTEXITCODE -ne 0) { throw "Flutter 启动器构建失败：$LASTEXITCODE" }
+
+      - name: 产物检查
+        shell: pwsh
+        run: |
+          $release = 'launcher_flutter/build/windows/x64/runner/Release'
+          $exe = Join-Path $release 'WhaleLauncher.exe'
+          $required = @(
+            'flutter_windows.dll',
+            'launcher_runtime/icudtl.dat',
+            'launcher_runtime/app.so',
+            'launcher_runtime/flutter_assets/AssetManifest.bin'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $release $_) -PathType Leaf) })
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $missing += 'WhaleLauncher.exe' }
+          if ($missing.Count) { throw "Flutter 产物不完整：$($missing -join '、')" }
+          $item = Get-Item -LiteralPath $exe
+          if ($item.VersionInfo.ProductVersion -ne $env:version) {
+            throw "产物 ProductVersion 是 $($item.VersionInfo.ProductVersion)，期望 $env:version"
+          }
+          Write-Output ("Flutter 启动器：{0:N0} KB，产品版本 {1}" -f ($item.Length / 1KB), $item.VersionInfo.ProductVersion)
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhaleLauncher-Flutter-win-x64
+          path: launcher_flutter/build/windows/x64/runner/Release
+          if-no-files-found: error
+          retention-days: 30
+
+      # 构建摘要：在 Actions 运行页面直接能看到大小和版本，不用下 artifact 才知道
+      - name: 写入构建摘要
+        shell: pwsh
+        run: |
+          $exe = Get-Item 'launcher_flutter/build/windows/x64/runner/Release/WhaleLauncher.exe'
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          $lines = @(
+            '## 启动器构建完成',
+            '',
+            '| 项目 | 值 |',
+            '| --- | --- |',
+            "| 文件 | WhaleLauncher.exe |",
+            "| 大小 | $mb MB |",
+            "| 产品版本 | $($exe.VersionInfo.ProductVersion) |",
+            '| 运行框架 | Flutter 3.50.2 + 包内 Python |',
+            "| 触发方式 | ${{ github.event_name }} |"
+          )
+          $note = "${{ inputs.note }}"
+          if ($note) { $lines += "| 说明 | $note |" }
+          $lines += @(
+            '',
+            '> 下载后保留整个 Release 目录：EXE、同级 DLL 和 `launcher_runtime/` 缺一不可。',
+            '> 正式安装包仍由 `installer.yml` 构建和签名。'
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
