@@ -1270,11 +1270,14 @@ List<Shadow>? _textHalo(BuildContext context, Color color) {
   final config = LauncherTheme.of(context).config;
   if (config is! LauncherUiConfig || config.backdrop == '') return null;
   if (config.textHalo != true) return null;
-  final darkText = color.computeLuminance() > 0.5;
+  // 深色主题的 muted/dim（#98A6B8 / #7E8CA0）亮度只有 0.26~0.37，旧阈值 0.5
+  // 会把它们当成"暗字"配白色光晕——浅色背景上就是一层白雾，字看着发糊。
+  // 阈值调到 0.22：深色主题所有文字都配深色阴影，浅色主题的深色字仍配白晕。
+  final brightText = color.computeLuminance() > 0.22;
   return <Shadow>[
     Shadow(
       blurRadius: 4,
-      color: darkText
+      color: brightText
           ? Colors.black.withValues(alpha: 0.40)
           : Colors.white.withValues(alpha: 0.36),
     ),
