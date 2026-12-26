@@ -52,3 +52,12 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 4.6.4 升级时 4.2.1 的 tools/{whale-tray.ps1,run-tray.vbs,whale-launch.ps1} 被清掉→开机启动快捷方式(鲸鲸托盘.lnk→run-tray.vbs / 鲸鲸.lnk→whale-launch.ps1)失效；已从 main 分支取回并按 4.6.4 适配后留在 upgrade-4.6.4 分支。
 - 适配点：①桥接进程匹配 bridge\__main__.py（4.6.4 入口，原匹配 examples\wechatauto_bridge.py）②启动桥接用 `-u bridge\__main__.py`+PYTHONUTF8 ③状态：4.6.4 启动器用 --desktop-pipe 拉内核时不开 8787 HTTP，改为「HTTP 或进程存在」都算运行中 ④Stop-Whale():先 CloseMainWindow 让启动器优雅停止(带停止前记忆快照)，超时再兜底停进程；菜单新增「停止鲸鲸（保留图标）」，退出改为优雅停止 ⑤Restart-Kernel 重启内核后连带用 HTTP 模式(端口 8787)重启桥接 ⑥Start-Bridge 在「内核是启动器管道模式(无 HTTP 8787)」时拒绝自己拉桥接并提示去启动器「微信桥接」页重启 ⑦Open-Launcher 新起窗口若最小化则还原到前台 ⑧关窗提示气球仅在内核/桥接仍在跑时才弹。
 - 实测：Stop-Whale 优雅停止成功(生成 memory-*-before-stop.json)；托盘 Start-Kernel+Start-Bridge 起 HTTP 模式内核(8787)+桥接在线，启动器窗口能识别为后台启动内核(运行中/桥接在线)；再点启动器「启动」回到 --desktop-pipe 标准状态。托盘进程 pid 由 run-tray.vbs→whale-tray.ps1 管理（单实例互斥 Local\WhaleTrayIcon）。
+
+## 4.6.4 breeze-sing 翻唱插件修复（2026-12-26 下午，data/plugins/breeze-sing，不在 git 里，改后记在这）
+- 触发词：只认「翻唱 歌名」（SING_RE=/^(?:你|鲸鲸|小鲸|帮我|给我)?\s*翻唱(?:一下|一首)?(?:\s+|[:：]\s*)(.+)$/；parseOrderFields 兼容「- 歌手」「(备注)」）；把 点歌/点播/来一首/cover 的 ORDER_RE 下单路径删掉（handlePreReply 末尾直接 pass），私聊群聊都认；MENU_TEXT 改成翻唱版。parseOrder() 拆出 parseOrderFields()。
+- groupTarget()：name 用 group.name || requester || id 兜底（私聊单 group.name 为空会让桥接报「无法确认目标账号或会话」），chatType 取 order.chat.type；handleOrder 追加 --chat-type private/group、--chat-name；deliverReady 传 target.chatType。
+- 改了 plugin.js 必须同步 grant.json 的 entryHash=sha256(plugin.js 原始字节)；改过 grant.packageHash（新幂等键避开旧 unconfirmed 提醒）。
+- config.json：补 cover.dataRoot=E:\AI\whale-cover(翻唱)\data；reminder.maxPerDay 1→20（cover 投递占提醒每日额度，1 被失败尝试占了就发不出）。
+- whale-cover/tools/cover.mjs：置 ready 时写 order.audioPath='audio/<id>.wav'（4.6.4 宿主 resolveCoverArtifact 只认 audioPath/outputPath/resultPath/voicePath 或 work/<id>/{cover,output,result,voice,final,audio}.wav，旧 CLI 只写 source）；老单 73de0877 手工补过 audioPath。
+- 微信重启后控件树空壳：bridge --bg-probe（或 Ctrl+Alt+W 热键）可让 UIA 树物化（79 节点），之后后台通道恢复；桥接重启别太频繁（UIA 自检会反复按热键/试 RVA，易把微信 4.2.0.13 弄卡）。
+- 实测：15:01 发「翻唱 晴天」→ 订单 8855beba → 14:49 ready(audioPath) → 15:04:54 桥接「翻唱原音频 sent_unconfirmed」→ 插件 sent[8855beba]=true、active 清空。
