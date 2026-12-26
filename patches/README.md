@@ -61,3 +61,8 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - whale-cover/tools/cover.mjs：置 ready 时写 order.audioPath='audio/<id>.wav'（4.6.4 宿主 resolveCoverArtifact 只认 audioPath/outputPath/resultPath/voicePath 或 work/<id>/{cover,output,result,voice,final,audio}.wav，旧 CLI 只写 source）；老单 73de0877 手工补过 audioPath。
 - 微信重启后控件树空壳：bridge --bg-probe（或 Ctrl+Alt+W 热键）可让 UIA 树物化（79 节点），之后后台通道恢复；桥接重启别太频繁（UIA 自检会反复按热键/试 RVA，易把微信 4.2.0.13 弄卡）。
 - 实测：15:01 发「翻唱 晴天」→ 订单 8855beba → 14:49 ready(audioPath) → 15:04:54 桥接「翻唱原音频 sent_unconfirmed」→ 插件 sent[8855beba]=true、active 清空。
+
+## 4.6.4 启动器「背景透明度」滑条修复（2026-12-26 下午）
+- 问题：写死 tintColor(#811A1412) 后，「背景透明度」滑条(backdropOpacity)失效——main.dart 原来只在 tintColor 为空时才把它当蒙版 alpha。旧版 4.2.1 里该滑条调的是背景图自身 Opacity，4.6.4 Flutter 改成了蒙版 alpha 语义。
+- 修复（launcher_flutter/lib/main.dart）：填了 tintColor 时只取它的色相，蒙版 alpha = tintColor.alpha × backdropOpacity；tintColor 为空时仍是调色板默认遮罩色 × backdropOpacity。语义：滑条 0%(backdropOpacity=1) = 遮罩色满强度（#811A1412 时 alpha 0.505，即原观感），100%(=0) = 无蒙版。
+- 重编：tag windows-v4.6.4 → CI build.yml → 覆盖 WhaleLauncher.exe/dll/launcher_runtime 后重跑 patch_font2.py 鲸尾字形。
