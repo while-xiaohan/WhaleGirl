@@ -71,3 +71,12 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 现象：有的字清晰（标题 H2 #F4F7FA），有的浅色小字（Small 用 muted #98A6B8、dim #7E8CA0）发糊，和面板不透明度无关。
 - 原因：launcher_widgets.dart `_textHalo()` 用 `luminance > 0.5 ? 黑 : 白` 选描边色；深色主题 muted/dim 亮度 0.37/0.26 被当成"暗字"配了白色光晕(blur 4, α0.36)，在浅色壁纸上就是一圈白雾。浅色主题的深色字（text2 #465164 亮度0.09、muted 0.14、dim 0.20）仍应走白晕。
 - 修复：阈值 0.5→0.22（`brightText = luminance > 0.22`），深色主题全部文字配黑色阴影，浅色主题仍白晕。重编 tag windows-v4.6.4 → CI run 51916712075 → 覆盖部署（备份 data\backups\launcher-before-halo-fix-20261226-1546）。
+
+## 4.6.4 breeze-sing 翻唱修复（2026-12-26 晚，接上条）
+- 触发词放宽：SING_RE 允许无空格「翻唱晴天」（/^(?:你|鲸鲸|小鲸|帮我|给我)?\s*翻唱(?:一下|一首)?[\s:：,，]*(.+)$/）——用户 15:12 发「翻唱晴天」没进插件、只回文字。
+- 「录到真实环境音」的根因：桥接 voice_mixin.py 的 send_cover_reply 只 open_chat，没置前微信、没把默认录音切到虚拟声卡（send_voice_reply 会切）。已按 send_voice_reply 的模式补：prepare 里 window_activation.activate(重试3次) + self._switch_mic('virtual')，deliver 用 try/finally 在 finally 里 _voice_send_active=False + _switch_mic('real') + restore_win_state（备份 voice_mixin.py.bak-before-covermic-20261226-1515）。20:33 实测日志：翻唱原音频：置前微信窗口 成功 → 录音设备：已切到虚拟声卡 → 翻唱原音频： sent_unconfirmed → 录音设备：已切到真实麦克风。
+- 重复单误删：dedupeActive 的 tidy 过滤掉 state.sent 里已发订单（不然同一首第二次点会被当重复单自动删）。
+- 渲染卡住阈值放宽：IDLE_STALL_MS 6→20 分钟、started 阈值 5→15 分钟（GPU 正常在算只是慢，被误杀）。
+- 去掉进度播报（同旧版 4.2.1）：删掉 autoTick 里 maybeReportProgress 调用（“《歌》进度：已 N 分钟… 第几步”）与开工第二条“收到《X》，正在下载原曲…”；开单回执改回旧版文案「收到～《X》排第 N 位，主人稍等，大概 2～3 分钟；前面有歌排队就稍久一点，做好直接发你。」（备份 plugin.js.bak-before-quiet-20261226-2035）。
+- 20:25 没发出语音的直接原因：config.json reminder.quietAfterMinutes=5 → cover 投递提醒 20:25:24 入队，20:25:45 expired「刚聊过（5 分钟内），按规则不打扰，不补发」；插件收到 expired→unknown 回执就写 warned 死等，不再重发。修：reminder.quietAfterMinutes=5→0 + 清掉 auto-state.receipts[46a3b4a7] 让它重投 → 20:32:17 新 cover 提醒 done，20:33:24 完成，state.sent[46a3b4a7] 置位、active 清空。
+- 备注：改 plugin.js 后 grant.json entryHash=sha256(plugin.js 原始字节) 每次同步（现 d565f002…），packageHash 保持 efab28af…；data/plugins 不在 git。

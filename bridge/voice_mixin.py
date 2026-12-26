@@ -178,12 +178,49 @@ class VoiceMixin:
                 if u.current_chat() not in keys and (not u.open_chat(keys)):
                     return ''
                 current = str(u.current_chat() or '')
-                return current if current in keys else ''
+                if current not in keys:
+                    return ''
+                # 4.6.4 修复：翻唱原音频和「自动语音」一样，要把微信置前并临时把默认录音切到虚拟声卡
+                # （CABLE Output），否则微信录进去的是真实麦克风的环境音；录完在 finally 里切回。
+                import window_activation as _wa
+                brought = False
+                for attempt in range(3):
+                    try:
+                        brought = bool(_wa.activate(hwnd))
+                    except Exception as exc:      # noqa: BLE001
+                        G.log('翻唱原音频：置前异常', repr(exc))
+                        brought = False
+                    if brought:
+                        break
+                    if attempt < 2:
+                        time.sleep(0.15)
+                G.log('翻唱原音频：置前微信窗口 %s' % ('成功' if brought else '失败'))
+                if not brought:
+                    return ''
+                self._voice_send_active = True
+                if not self._switch_mic('virtual'):
+                    self._voice_send_active = False
+                    return ''
+                return current
 
-        return cover_audio.deliver(
-            G.ROOT, cover_id, configured, cover_artifact, cover_sha256, cover_size,
-            hwnd, prepare, G.log, cancelled=cancelled, outcome=outcome, send_lock=self.send_lock,
-        )
+        snap = None
+        try:
+            snap = self.snapshot_win_state()
+        except Exception as exc:      # noqa: BLE001
+            G.log('翻唱原音频：记录窗口状态失败', repr(exc))
+        try:
+            return cover_audio.deliver(
+                G.ROOT, cover_id, configured, cover_artifact, cover_sha256, cover_size,
+                hwnd, prepare, G.log, cancelled=cancelled, outcome=outcome, send_lock=self.send_lock,
+            )
+        finally:
+            self._voice_send_active = False
+            self._switch_mic('real')
+            if snap:
+                try:
+                    self.restore_win_state(snap)
+                except Exception as exc:      # noqa: BLE001
+                    G.log('翻唱原音频：还原窗口状态失败', repr(exc))
 
     def voice_test_loop(self):
         # 启动兜底：上一轮可能是发语音时进程被重启/杀掉，finally 没跑到，系统默认录音
