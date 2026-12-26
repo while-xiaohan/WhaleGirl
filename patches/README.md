@@ -66,3 +66,8 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 问题：写死 tintColor(#811A1412) 后，「背景透明度」滑条(backdropOpacity)失效——main.dart 原来只在 tintColor 为空时才把它当蒙版 alpha。旧版 4.2.1 里该滑条调的是背景图自身 Opacity，4.6.4 Flutter 改成了蒙版 alpha 语义。
 - 修复（launcher_flutter/lib/main.dart）：填了 tintColor 时只取它的色相，蒙版 alpha = tintColor.alpha × backdropOpacity；tintColor 为空时仍是调色板默认遮罩色 × backdropOpacity。语义：滑条 0%(backdropOpacity=1) = 遮罩色满强度（#811A1412 时 alpha 0.505，即原观感），100%(=0) = 无蒙版。
 - 重编：tag windows-v4.6.4 → CI build.yml → 覆盖 WhaleLauncher.exe/dll/launcher_runtime 后重跑 patch_font2.py 鲸尾字形。
+
+## 4.6.4 启动器「说明文字发糊」修复（2026-12-26 15:46）
+- 现象：有的字清晰（标题 H2 #F4F7FA），有的浅色小字（Small 用 muted #98A6B8、dim #7E8CA0）发糊，和面板不透明度无关。
+- 原因：launcher_widgets.dart `_textHalo()` 用 `luminance > 0.5 ? 黑 : 白` 选描边色；深色主题 muted/dim 亮度 0.37/0.26 被当成"暗字"配了白色光晕(blur 4, α0.36)，在浅色壁纸上就是一圈白雾。浅色主题的深色字（text2 #465164 亮度0.09、muted 0.14、dim 0.20）仍应走白晕。
+- 修复：阈值 0.5→0.22（`brightText = luminance > 0.22`），深色主题全部文字配黑色阴影，浅色主题仍白晕。重编 tag windows-v4.6.4 → CI run 51916712075 → 覆盖部署（备份 data\backups\launcher-before-halo-fix-20261226-1546）。
