@@ -68,6 +68,15 @@ class LauncherApp extends StatelessWidget {
         final colors = controller.config.isDark
             ? LauncherColors.dark()
             : LauncherColors.light();
+        // 蒙版浓淡统一交给「背景透明度」滑条（backdropOpacity）缩放：
+        // 0 = 无蒙版（背景图完全透出），1 = 遮罩色满强度。填了 tintColor 时
+        // 只用它的色相，alpha 乘以滑条；没填则沿用调色板默认遮罩色。
+        final backdropOpacity =
+            controller.config.backdropOpacity.clamp(0.0, 1.0).toDouble();
+        final tintOverride = launcherColorFromHex(controller.config.tintColor);
+        final backdropTint = tintOverride.a > 0
+            ? tintOverride.withValues(alpha: tintOverride.a * backdropOpacity)
+            : colors.backdropTint.withValues(alpha: backdropOpacity);
         final merged = colors.copyWith(
           accent: launcherColorFromHex(
             controller.config.accentColor,
@@ -77,12 +86,7 @@ class LauncherApp extends StatelessWidget {
             controller.config.textColor,
             fallback: colors.text,
           ),
-          backdropTint: launcherColorFromHex(
-            controller.config.tintColor,
-            fallback: colors.backdropTint.withValues(
-              alpha: controller.config.backdropOpacity,
-            ),
-          ),
+          backdropTint: backdropTint,
           cardBg: colors.cardBg.withValues(
             alpha: controller.config.surfaceOpacity,
           ),
