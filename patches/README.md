@@ -45,3 +45,5 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - launcher_shell.dart：_TopBar logo 改蓝色渐变 [0xFF6E95FC,0xFF4B8BEB]+白鲸图标；_NavItem 选中=橙字(accent)+左侧橙条(4x20)+无右圆点；_Sidebar 右缘 LinearGradient 渐隐（stops 0/0.88/1）并去掉它与内容之间的 1px 分界线
 - 重建：git tag -f windows-v4.6.4 HEAD && git push -f github refs/tags/windows-v4.6.4 → GitHub Actions build.yml（runner 自带 Flutter 3.50.2）→ 下载 artifact WhaleLauncher-Flutter-win-x64 → 覆盖 WhaleLauncher.exe/相关dll/launcher_runtime/{app.so,icudtl.dat,flutter_assets} → 再跑 patch 字体鲸尾字形脚本
 - 官方外观设置（data/launcher-ui.json：accentColor/backdropOpacity/surfaceOpacity 等）仍沿用，更新不丢；注意 4.6.4 Flutter 的 monet(莫奈取色)/textHalo(文字描边) 是空开关，代码没读
+
+- 遮罩色（tintColor）：4.2.1 的整窗蒙版是按壁纸平均亮度算的（ResolveTint：lum→k=(lum-0.20)/0.60, dark alpha=0.08+0.50k）+ 莫奈色相 MonetTint=HSV(hue,0.30,0.10)；4.6.4 Flutter 只用 backdropOpacity 当 alpha 且默认中性暗色→发灰。按当前壁纸(亮度0.71,hue 15°)算得显示字面值：alpha 0.505 → #811A1412，已写进 data/launcher-ui.json 的 tintColor（外观页「遮罩色」里可见；写了 tintColor 后「背景透明度」滑条不再影响蒙版，和旧版语义一致）
