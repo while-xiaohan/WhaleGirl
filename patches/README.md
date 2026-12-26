@@ -47,3 +47,8 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 官方外观设置（data/launcher-ui.json：accentColor/backdropOpacity/surfaceOpacity 等）仍沿用，更新不丢；注意 4.6.4 Flutter 的 monet(莫奈取色)/textHalo(文字描边) 是空开关，代码没读
 
 - 遮罩色（tintColor）：4.2.1 的整窗蒙版是按壁纸平均亮度算的（ResolveTint：lum→k=(lum-0.20)/0.60, dark alpha=0.08+0.50k）+ 莫奈色相 MonetTint=HSV(hue,0.30,0.10)；4.6.4 Flutter 只用 backdropOpacity 当 alpha 且默认中性暗色→发灰。按当前壁纸(亮度0.71,hue 15°)算得显示字面值：alpha 0.505 → #811A1412，已写进 data/launcher-ui.json 的 tintColor（外观页「遮罩色」里可见；写了 tintColor 后「背景透明度」滑条不再影响蒙版，和旧版语义一致）
+
+## 4.6.4 托盘系统（tools/whale-tray.ps1）适配
+- 4.6.4 升级时 4.2.1 的 tools/{whale-tray.ps1,run-tray.vbs,whale-launch.ps1} 被清掉→开机启动快捷方式(鲸鲸托盘.lnk→run-tray.vbs / 鲸鲸.lnk→whale-launch.ps1)失效；已从 main 分支取回并按 4.6.4 适配后留在 upgrade-4.6.4 分支。
+- 适配点：①桥接进程匹配 bridge\__main__.py（4.6.4 入口，原匹配 examples\wechatauto_bridge.py）②启动桥接用 `-u bridge\__main__.py`+PYTHONUTF8 ③状态：4.6.4 启动器用 --desktop-pipe 拉内核时不开 8787 HTTP，改为「HTTP 或进程存在」都算运行中 ④Stop-Whale():先 CloseMainWindow 让启动器优雅停止(带停止前记忆快照)，超时再兜底停进程；菜单新增「停止鲸鲸（保留图标）」，退出改为优雅停止 ⑤Restart-Kernel 重启内核后连带用 HTTP 模式(端口 8787)重启桥接 ⑥Start-Bridge 在「内核是启动器管道模式(无 HTTP 8787)」时拒绝自己拉桥接并提示去启动器「微信桥接」页重启 ⑦Open-Launcher 新起窗口若最小化则还原到前台 ⑧关窗提示气球仅在内核/桥接仍在跑时才弹。
+- 实测：Stop-Whale 优雅停止成功(生成 memory-*-before-stop.json)；托盘 Start-Kernel+Start-Bridge 起 HTTP 模式内核(8787)+桥接在线，启动器窗口能识别为后台启动内核(运行中/桥接在线)；再点启动器「启动」回到 --desktop-pipe 标准状态。托盘进程 pid 由 run-tray.vbs→whale-tray.ps1 管理（单实例互斥 Local\WhaleTrayIcon）。
