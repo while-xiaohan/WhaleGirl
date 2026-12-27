@@ -80,3 +80,10 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 去掉进度播报（同旧版 4.2.1）：删掉 autoTick 里 maybeReportProgress 调用（“《歌》进度：已 N 分钟… 第几步”）与开工第二条“收到《X》，正在下载原曲…”；开单回执改回旧版文案「收到～《X》排第 N 位，主人稍等，大概 2～3 分钟；前面有歌排队就稍久一点，做好直接发你。」（备份 plugin.js.bak-before-quiet-20261226-2035）。
 - 20:25 没发出语音的直接原因：config.json reminder.quietAfterMinutes=5 → cover 投递提醒 20:25:24 入队，20:25:45 expired「刚聊过（5 分钟内），按规则不打扰，不补发」；插件收到 expired→unknown 回执就写 warned 死等，不再重发。修：reminder.quietAfterMinutes=5→0 + 清掉 auto-state.receipts[46a3b4a7] 让它重投 → 20:32:17 新 cover 提醒 done，20:33:24 完成，state.sent[46a3b4a7] 置位、active 清空。
 - 备注：改 plugin.js 后 grant.json entryHash=sha256(plugin.js 原始字节) 每次同步（现 d565f002…），packageHash 保持 efab28af…；data/plugins 不在 git。
+
+## 手机远程控制停用（2026-12-28）
+- 用户暂不需要手机远程控制内核；`data/host-remote.json` 四个开关全 off/false（keepAwake=off，remoteProcessLaunch/autoStart/displayControl=false）。
+- 远程控制台程序（tools/remote-console/server.js，端口 8790）只在双击「2 - 一键打开控制台.cmd」时手动启动，注册表 Run/启动文件夹/计划任务/服务均无自启登记，本机未常驻。
+- 组网层 Tailscale（1.104.7，2026-12-26 按远程控制流程安装，已登出）：服务 Tailscale 原为 Automatic，已提权停止并改为 Manual；`StartUp\Tailscale.lnk` 移到 `data/backup/Tailscale-startup.lnk`；残留发现文件 `%LOCALAPPDATA%\WhaleGirlRemoteConsole\*.json` 已清。
+- 启动器内置 PhoneControl loopback socket 跑在 WhaleLauncher.exe 进程内、不 fork 子进程；不连控制台时无人可达，占用可忽略；要彻底关掉需改 Flutter 源码重编（tag windows-v4.6.4 → CI build.yml）。
+- 提权脚本与结果：`data/backup/disable-tailscale.ps1`、`data/backup/tailscale-disable.log`。以后若重新需要手机远程：管理员起 Tailscale 服务并登录，把 lnk 放回 StartUp，再手动开控制台。
