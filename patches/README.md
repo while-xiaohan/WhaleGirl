@@ -94,3 +94,9 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 启动器关闭询问（launcher_flutter）：main.dart setPreventClose(true)（Windows 也拦）；launcher_shell.dart onWindowClose 在 Windows 弹「关闭鲸鲸」：取消 / 最小化到后台（windowManager.minimize，内核+桥接继续跑）/ 退出鲸鲸（AutoSaveForm.flushAll → shutdownForExit → exit(0)）；窗口最小化时被关闭会先 restore 再弹框；托盘「停止/退出」会先写 data/tray-exit.request，启动器读到标记（≤20 秒内）不弹框直接退出，用完即删。
 - launcher_controller.dart shutdownForExit：结束自管桥接/内核后，Windows 上再停「不是本启动器拉起的」外部内核/桥接（bridge-ready.json 的 pid + status 的 kernelPid），这样托盘拉起的场景点「退出鲸鲸」也能退干净。
 - 重编：tag windows-v4.6.4 → CI build.yml → 覆盖 WhaleLauncher.exe/dll/launcher_runtime → 重跑 %TEMP%\wg_icon\patch_font2.py 鲸尾字形。
+- 实测（2026-12-28 23:45-23:50，CI run 52327466786 → artifact WhaleLauncher-Flutter-win-x64-close.zip → 覆盖 WhaleLauncher.exe/dll/launcher_runtime + 重跑 patch_font2.py（bounds 43,154,469,358）；部署前备份 data\backups\launcher-before-close-dialog-20261228-2343）：
+  ① 外部内核/桥接（托盘模式）打开启动器：状态页显示 内核 运行中(后台启动) / 桥接 在线 / 微信 已连接（此前 22:53 的「桥接已停止」是因为启动器退出带走自管桥接、外部内核仍活着，且托盘 Start-Bridge 是坏的）；
+  ② 点 X → 弹「关闭鲸鲸：取消 / 最小化到后台 / 退出鲸鲸」；选 最小化到后台 → IsIconic=True、启动器进程仍在、桥接 online 保持；
+  ③ 还原后再点 X → 选 退出鲸鲸 → 启动器退出且外部内核+桥接一并停掉（WhaleLauncher/node/python 都没了、8787 无监听、tray.log 记「鲸鲸已全部停止」）；
+  ④ 点顶栏「启动」→ 启动器自管内核(--desktop-pipe, ppid=启动器)+桥接 起来、桥接在线；预写 data\tray-exit.request 再 WM_CLOSE（模拟托盘 Stop-Whale）→ 不弹框直接优雅退出，内核+桥接停止，flag 用完即删；
+  ⑤ 无人值守/无头时不要依赖窗口最小化后的 MainWindowHandle（最小化时仍非 0，托盘「打开启动器」ShowWindow(h,9) 可还原）。
