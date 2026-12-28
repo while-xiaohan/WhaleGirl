@@ -125,3 +125,17 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 实测：直接调 Moonshot /v1/models 返回 3 个模型；kimi-k3.1-pro 文本 4s 回「在等主人找我聊天呀～主人想我啦？」（鲸鲸自己的 DeepSeekClient.complete + thinking=true/reasoning_effort low 走通）；vision.describe 走通（用 TEST_IMAGE，蓝色）。看图请求第一次被 429「RPM rate limit, limit: 3」拦了——月之暗面账户是 Tier0（累计充值 ¥0）：并发 1 / RPM 3 / TPM 50 万；充值 ¥50 升 Tier1 后 50 并发 / RPM 200。
 - 重启：启动器点「停止」→ 等内核退出（约 8s）→ 点「启动」；新内核 node 28956 + 桥接 41484，状态页「内核运行中 / 桥接在线 / 微信已连接」，启动日志 01:38:21「服务已启动 本地 IPC，模式=真实 API」。
 - 注意：启动器当时已打开的「设置」页是旧数据（还显示智谱 glm-5.3-flash），切到别的页再回「设置」就会重新 _load() 显示月之暗面 Kimi；内核已按新 settings 工作。
+## 托盘右键卡顿修复 + 托盘菜单全项核验（2026-12-29 02:30-02:40）
+- 右键延迟根因：whale-tray.ps1 的 Get-WhaleStatus 每次 Invoke-RestMethod http://127.0.0.1:8787/api/status -TimeoutSec 2 —— PS5.1 对没开的本地端口不会立刻失败，干等满 2 秒（实测 2015-2525ms）；还每次两次 Get-CimInstance（~370ms）。它在 5 秒 Timer.Tick 和右键菜单 Opening 的 UI 线程上同步跑 → 右键要卡 2 秒多才弹菜单（5 秒里近一半时间在堵）。
+- 修：Test-PortOpen（TcpClient 60ms 探测）不通就不发 HTTP；状态用 Get-WhaleProcsFast（Get-Process node/python/WhaleLauncher 按 Path 前缀 E:\AI\WhaleGirl 认自家人，~10ms）代替 CIM；停止/重启动作仍用 CIM 精确匹配。状态查询 2.5s → 0.2~0.4s（含进程冷启动开销）。
+- 管道模式（启动器 --desktop-pipe 托管内核/桥接，无 8787）下旧菜单项的坑：
+  · 旧「重启微信桥接」= 先 Stop-Bridge 再弹「请用启动器重启」→ 桥接被杀（exit 1）启动器当正常退出不重拉 → 桥接没了；
+  · 旧「重启内核」= 杀掉管道内核换成 8787 独立内核，和启动器界面脱节。
+- 改（管道模式下）：
+  · 重启微信桥接 = WhaleNative.Terminate(bridgePid, 7)（退出码 7）→ 启动器「桥接请求重新连接，3 秒后重试」_recoverBridge 自动重连。实测桥接 24656→1448，4 秒完成，桥接日志「已启动」。
+  · 重启内核 = Stop-Bridge/Stop-Kernel → 等 3s → 模拟点启动器顶栏「启动」按钮（新增 WhaleNative：GetWindowRect+SetCursorPos+mouse_event；坐标=窗口右缘-63、上缘+62，1440×920 实测）→ 启动器 startAll() 重拉管道内核+桥接。实测 14s（node 33460 / python 13304，ppid 都是启动器）。点不到/没起来退回 Start-Kernel+Start-Bridge（8787 独立内核）。
+  · 启动鲸鲸：管道模式内核在跑 → 气泡「正在运行」；内核没跑 → 走重启内核流程。
+  · 外部 HTTP（8787）模式仍走原 Restart-Kernel / Restart-Bridge / Start-Kernel+Start-Bridge。
+- 新增自检入口：whale-tray.ps1 -SelfTest [-Do restart-kernel|restart-bridge|start-whale|open-launcher|open-wechat|stop]（不建图标、绕过单实例锁，只跑函数并打印状态耗时）。
+- 核验：打开启动器（最小化→ShowWindow 还原；隐藏→FindLauncherWindow 枚举找回并显示）✅；打开微信（Weixin 主窗口句柄 2033738 在，未实际前置）✅；重启内核 ✅；重启微信桥接 ✅；停止鲸鲸（02:31 Stop-Whale 优雅停：启动器退出+内核桥接全停）✅；退出并关闭图标=Stop-Whale+Exit-Tray、只关图标=Set-Muted+Exit-Tray（未单独实测，逻辑未动）。
+- 收尾：托盘已重启为最终脚本（pid 18872），启动器窗口恢复「最小化到后台」隐藏，鲸鲸运行中（启动器 6960 / 内核 33460 / 桥接 13304）；旧脚本备份 tools\whale-tray.ps1.bak-before-lagfix-20261229-0240。
