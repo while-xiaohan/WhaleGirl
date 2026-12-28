@@ -73,6 +73,75 @@ class _LauncherShellState extends State<LauncherShell> with WindowListener {
     }
   }
 
+  /// 关闭询问：用应用内统一的 LauncherDialog（跟其它弹窗同一套 surface/圆角/字体），
+  /// 两个选项做成可点的卡片行：'minimize' = 最小化到后台，'exit' = 退出鲸鲸。
+  Future<String?> _showCloseDialog() {
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (dialogContext) {
+        final theme = LauncherTheme.of(dialogContext);
+        final c = theme.colors;
+        return PopScope(
+          canPop: false,
+          child: LauncherDialog(
+            width: 420,
+            scrollable: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: c.accentDim,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Icon(Icons.power_settings_new_rounded,
+                          size: 19, color: c.accent),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: H2('关闭鲸鲸', role: 'dialog')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text('收起窗口让鲸鲸继续在后台跑，还是停止运行并退出？',
+                    style: TextStyle(
+                        color: c.text2,
+                        fontSize: theme.tokens
+                            .font('dialog', LauncherTokens.body, 'size'),
+                        height: theme.tokens.font('dialog', 1.5, 'lineHeight'))),
+                const SizedBox(height: 14),
+                _CloseChoiceTile(
+                  icon: Icons.minimize_rounded,
+                  title: '最小化到后台',
+                  subtitle: '只收起窗口，内核和微信桥接继续运行',
+                  onTap: () => Navigator.pop(dialogContext, 'minimize'),
+                ),
+                const SizedBox(height: 8),
+                _CloseChoiceTile(
+                  icon: Icons.power_settings_new_rounded,
+                  title: '退出鲸鲸',
+                  subtitle: '停止内核和微信桥接，并关闭程序',
+                  tone: c.bad,
+                  onTap: () => Navigator.pop(dialogContext, 'exit'),
+                ),
+              ],
+            ),
+            actions: <Widget>[
+              LauncherButton('取消',
+                  onPressed: () => Navigator.pop(dialogContext, 'cancel')),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   void onWindowClose() async {
     if (_closing) return;
@@ -89,26 +158,7 @@ class _LauncherShellState extends State<LauncherShell> with WindowListener {
         await windowManager.show();
         await windowManager.focus();
         if (!mounted) return;
-        final choice = await showDialog<String>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('关闭鲸鲸'),
-            content: const Text(
-                '最小化到后台：只收起窗口，内核和微信桥接继续运行。\n'
-                '退出鲸鲸：停止内核和微信桥接，并关闭程序。'),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(context, 'cancel'),
-                  child: const Text('取消')),
-              TextButton(
-                  onPressed: () => Navigator.pop(context, 'minimize'),
-                  child: const Text('最小化到后台')),
-              TextButton(
-                  onPressed: () => Navigator.pop(context, 'exit'),
-                  child: const Text('退出鲸鲸')),
-            ],
-          ),
-        );
+        final choice = await _showCloseDialog();
         if (choice == null || choice == 'cancel') return;
         if (choice == 'minimize') {
           await windowManager.minimize();
@@ -1198,6 +1248,86 @@ class _Footer extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// 关闭询问里的一个选项行：图标徽章 + 标题/说明 + 右箭头，悬停时描边和底色跟着主题高亮。
+class _CloseChoiceTile extends StatefulWidget {
+  const _CloseChoiceTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.tone,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final Color? tone;
+
+  @override
+  State<_CloseChoiceTile> createState() => _CloseChoiceTileState();
+}
+
+class _CloseChoiceTileState extends State<_CloseChoiceTile> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = LauncherTheme.of(context);
+    final c = theme.colors;
+    final tone = widget.tone ?? c.accent;
+    final radius = BorderRadius.circular(theme.tokens.buttonRadius);
+    return Material(
+      color: _hover ? c.ghostHover : c.surface3,
+      borderRadius: radius,
+      child: InkWell(
+        borderRadius: radius,
+        onTap: widget.onTap,
+        onHover: (value) => setState(() => _hover = value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.all(
+                color: _hover ? tone.withValues(alpha: 0.6) : c.line),
+          ),
+          child: Row(children: <Widget>[
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: tone.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(widget.icon, size: 18, color: tone),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(widget.title,
+                      style: TextStyle(
+                          color: c.text,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.2)),
+                  const SizedBox(height: 3),
+                  Text(widget.subtitle,
+                      style: TextStyle(
+                          color: c.muted, fontSize: 11.5, height: 1.3)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(Icons.chevron_right_rounded, size: 18, color: c.dim),
+          ]),
+        ),
       ),
     );
   }
