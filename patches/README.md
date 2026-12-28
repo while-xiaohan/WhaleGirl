@@ -100,3 +100,8 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
   ③ 还原后再点 X → 选 退出鲸鲸 → 启动器退出且外部内核+桥接一并停掉（WhaleLauncher/node/python 都没了、8787 无监听、tray.log 记「鲸鲸已全部停止」）；
   ④ 点顶栏「启动」→ 启动器自管内核(--desktop-pipe, ppid=启动器)+桥接 起来、桥接在线；预写 data\tray-exit.request 再 WM_CLOSE（模拟托盘 Stop-Whale）→ 不弹框直接优雅退出，内核+桥接停止，flag 用完即删；
   ⑤ 无人值守/无头时不要依赖窗口最小化后的 MainWindowHandle（最小化时仍非 0，托盘「打开启动器」ShowWindow(h,9) 可还原）。
+
+## 关闭询问弹窗改版（2026-12-29 00:10）
+- 用户觉得第一版 Material AlertDialog（黑底方框+橙色文字按钮）不融合。改用应用内统一的 LauncherDialog（与其它弹窗同一套 popupBg/dialogCornerBase=14/边框/字体）+ 图标徽章标题「关闭鲸鲸」+ 两张可点选项卡片（最小化到后台：accent 图标徽章；退出鲸鲸：bad 红；悬停描边高亮+chevron），底部 ghost「取消」。
+- 代码：launcher_flutter/lib/ui/shell/launcher_shell.dart 的 _showCloseDialog() 与 _CloseChoiceTile；提交 28c1f71，tag windows-v4.6.4 → CI run 52332208146 success → 覆盖部署（备份 data\backups\launcher-before-close-dialog-v2-20261229-0010）+ patch_font2.py。
+- 实测：X 弹新弹窗；点「最小化到后台」→ iconic=True、内核/桥接进程仍在、桥接心跳正常；还原后再 X 点「退出鲸鲸」→ 启动器+内核+桥接全停，tray.log 记「启动器窗口关闭（鲸鲸已停止）」。之后重新拉起启动器点「启动」恢复运行（桥接在线 心跳9s 微信已连接）。
