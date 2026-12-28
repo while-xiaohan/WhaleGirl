@@ -17,6 +17,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { resolveVisionConfig, resolveRuntime, isLocalUrl, PROVIDERS } = require('../infra/config');
 const { officialChat } = require('../infra/modelFollow');
+const { resolveModelCapabilities } = require('../llm/modelCapabilities');
 
 /** OpenCode Go 要求的稳定会话号（和 src/llm/client.js 用同一套规则） */
 const VISION_SESSION = 'whale-girl-' + crypto.randomBytes(12).toString('hex');
@@ -300,6 +301,7 @@ async function describe(config, { imageBase64, mime = 'image/jpeg', prompt = '' 
   }
   const cleanB64 = String(imageBase64).replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
 
+  const caps = resolveModelCapabilities(model);
   const body = {
     model,
     messages: [
@@ -311,13 +313,17 @@ async function describe(config, { imageBase64, mime = 'image/jpeg', prompt = '' 
         ],
       },
     ],
-    temperature: 0.1,
     // 智谱 GLM-4V 系列 max_tokens 上限就是 1024（超了直接 400），
     // 别的服务商可以给多一些；要改也可以写 config.json 的 vision.maxTokens
     max_tokens: Number(v.maxTokens) || (/bigmodel\.cn/i.test(baseUrl) ? 1024 : 1600),
   };
+  // Kimi K3 系列只认 temperature=1（发 0.1 直接 400 invalid temperature），干脆不传
+  if (caps.supportsTemperature) body.temperature = 0.1;
   // 视觉描述需要正文，DeepSeek 的思考会与正文共用输出预算。
   if (officialChat(baseUrl)?.provider === 'deepseek') body.thinking = { type: 'disabled' };
+  // Kimi K3 的思考同样会跟图片描述抢输出预算（1600 很快被想光 → 空描述），
+  // 实测 reasoning_effort=none 时 1.7s 直接出描述、不花思考 token
+  if (caps.thinkingFamily === 'kimi') body.reasoning_effort = 'none';
 
   const headers = apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
   const resp = await postJson(baseUrl + '/chat/completions', body, headers, Number(v.timeoutMs) || 30000);

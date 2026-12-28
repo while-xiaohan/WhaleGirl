@@ -114,3 +114,14 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 托盘 bug：修 Get-WhaleStatus 里 $kp=$kp|@() 的 .Count 在单个 CimInstance 时是 $null → 管道模式(无8787)下托盘一直误报「内核已停止/桥接已停止」、隐藏后误报「鲸鲸已停止」。已改成 @(Get-KernelProcs).Count 等（提交 2f3f47d 后补）。
 - 顺带：01:03:21 智谱 429 触发了聊天 switchFallback 把 settings.json 改成 siliconflow（402 也失败）→ 已把 settings.json 改回 zhipu / glm-5.3-flash（备份 data\backups\settings.json.bak-before-provider-restore-*），重启内核后设置页显示智谱。
 - 实测：点 X → v3 弹窗；最小化到后台 → IsWindowVisible=False、MainWindowHandle=0、主进程/内核/桥接还在，托盘日志「启动器窗口关闭，内核仍在跑，托盘已提示」；跑 whale-launch.ps1（=新桌面快捷方式）→ 同一 pid 窗口恢复，没有第二个进程；对隐藏窗口模拟托盘停止（flag+WM_CLOSE）→ 不弹框直接退出、内核桥接停掉。
+
+## 换供应商：智谱额度用尽 → 月之暗面 Kimi（Moonshot）（2026-12-29 01:35-01:40）
+- 起因：智谱 429（周/月上限，2026-12-30 21:50 重置）；01:24 switchFallback 又把 settings.json 切成 siliconflow（402 余额不足）。用户要求把 DeepSeek Harness 里配的「月之暗面」搬到鲸鲸。
+- Key：取自 DSH `E:\AI\DeepSeek\dsh-home\.credentials.yaml` 的 `KIMI_API_KEY`（sk-ms-…，62 位），写入 `data/settings.json` 的 apiKey + keys.moonshot（备份 `data/backups/settings.json.bak-before-moonshot-20261229-013351`）。
+- settings.json：provider=moonshot / baseUrl=https://api.moonshot.cn/v1 / model=kimi-k3.1-pro / thinking=true；看图改成「自动跟随聊天模型」（visionAuto=true、visionManual=false、visionModel=kimi-k3.1-pro、visionBaseUrl=moonshot）；**keys 里智谱/硅基两把旧 Key 已挪走**（还在备份里），防止 Kimi 偶尔 429 时 switchFallback 又自动切回没额度的智谱。
+- 源码（src/infra/config.js）：PROVIDERS 新增 `moonshot` 预设（label 月之暗面 Kimi（Moonshot），models kimi-k3.1-pro / kimi-k3 / kimi-k3.2-flash，visionModels kimi-k3.1-pro / kimi-k3）→ 启动器设置页下拉会自动多出「月之暗面 Kimi（Moonshot）」。不用重编启动器（下拉列表来自内核 /api/settings 的 providers）。
+- 源码（src/llm/modelCapabilities.js）：Kimi K3 系列只收 temperature=1（发 0.95 直接 400 `invalid temperature: only 1 is allowed for this model`）→ kimi 族 supportsTemperature=false，请求里不再带 temperature。
+- 源码（src/adapters/vision.js）：看图同理不发 temperature；Kimi 看图加 reasoning_effort=none（不然 1600 max_tokens 会被思考吃光→空描述；实测 1.7s 直接出颜色描述）。
+- 实测：直接调 Moonshot /v1/models 返回 3 个模型；kimi-k3.1-pro 文本 4s 回「在等主人找我聊天呀～主人想我啦？」（鲸鲸自己的 DeepSeekClient.complete + thinking=true/reasoning_effort low 走通）；vision.describe 走通（用 TEST_IMAGE，蓝色）。看图请求第一次被 429「RPM rate limit, limit: 3」拦了——月之暗面账户是 Tier0（累计充值 ¥0）：并发 1 / RPM 3 / TPM 50 万；充值 ¥50 升 Tier1 后 50 并发 / RPM 200。
+- 重启：启动器点「停止」→ 等内核退出（约 8s）→ 点「启动」；新内核 node 28956 + 桥接 41484，状态页「内核运行中 / 桥接在线 / 微信已连接」，启动日志 01:38:21「服务已启动 本地 IPC，模式=真实 API」。
+- 注意：启动器当时已打开的「设置」页是旧数据（还显示智谱 glm-5.3-flash），切到别的页再回「设置」就会重新 _load() 显示月之暗面 Kimi；内核已按新 settings 工作。

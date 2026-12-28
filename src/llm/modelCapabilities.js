@@ -22,10 +22,14 @@ function resolveModelCapabilities(model) {
   const match = MODEL_FAMILIES.find(([, pattern]) => pattern.test(name));
   const thinkingFamily = match ? match[0] : null;
   const openAIReasoning = thinkingFamily === 'openaiReasoning';
+  // Kimi K3 系列（kimi-k3.1-pro / kimi-k3）只接受 temperature=1：
+  // 发 0.95 直接 400「invalid temperature: only 1 is allowed for this model」。
+  // 干脆不传 temperature，让月之暗面用默认值（=1）。
+  const kimi = thinkingFamily === 'kimi';
   return {
     thinkingFamily,
     maxTokensField: openAIReasoning ? 'max_completion_tokens' : 'max_tokens',
-    supportsTemperature: !openAIReasoning,
+    supportsTemperature: !openAIReasoning && !kimi,
     supportsFrequencyPenalty: !openAIReasoning,
     supportsPresencePenalty: !openAIReasoning,
   };

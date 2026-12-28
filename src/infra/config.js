@@ -132,6 +132,17 @@ const PROVIDERS = {
     // 代理的是各家原厂模型：DeepSeek flash / GLM-5.3-Flash / Kimi K3 系列 / Qwen max、plus 官方都支持图片输入
     visionModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3.1-pro', 'kimi-k3', 'qwen3.8-max', 'qwen3.7-plus'],
   },
+  // 月之暗面 Kimi 官方（platform.moonshot.cn）：OpenAI 兼容接口，K3 系列原生支持看图。
+  // 预设和 DeepSeek Harness 里的 kimi 供应商对齐（同一把 KIMI_API_KEY、同一批模型名）。
+  moonshot: {
+    label: '月之暗面 Kimi（Moonshot）',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'kimi-k3.1-pro',
+    needsKey: true,
+    hint: '在 platform.moonshot.cn 创建 API Key（sk- 开头）。kimi-k3.1-pro 最强、Kimi K3 系列支持文字+图片；kimi-k3.2-flash 更便宜更快。',
+    models: ['kimi-k3.1-pro', 'kimi-k3', 'kimi-k3.2-flash'],
+    visionModels: ['kimi-k3.1-pro', 'kimi-k3'],
+  },
 };
 
 const DEFAULT_CONFIG = {
