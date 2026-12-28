@@ -29,6 +29,34 @@ Add-Type -Namespace Wing -Name Api -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 '@
 
+# 启动器「最小化到后台」是把窗口 SW_HIDE 收进托盘，这时 Process.MainWindowHandle 会变成 0：
+# 托盘/桌面快捷方式要按进程枚举顶层窗口（类名 FLUTTER_RUNNER_WIN32_WINDOW）才找得到它。
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class WhaleWin {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  public static IntPtr FindLauncherWindow(int pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      if ((int)p != pid) return true;
+      StringBuilder sb = new StringBuilder(64);
+      GetClassName(h, sb, 64);
+      if (sb.ToString() == "FLUTTER_RUNNER_WIN32_WINDOW") { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+
 function Get-KernelProcs {
   @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.js*' })
 }
@@ -37,6 +65,20 @@ function Get-BridgeProcs {
 }
 function Get-LauncherWin {
   Get-Process -Name WhaleLauncher | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+}
+
+# 找启动器窗口句柄：先用 MainWindowHandle（最小化到任务栏时还在）；「最小化到后台」隐藏进托盘后
+# 它是 0，要按进程枚举顶层窗口才找得到。找不到返回 [IntPtr]::Zero。
+function Get-LauncherHwnd {
+  $procs = @(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue)
+  foreach ($p in $procs) {
+    if ($p.MainWindowHandle -ne 0) { return $p.MainWindowHandle }
+  }
+  foreach ($p in $procs) {
+    $h = [WhaleWin]::FindLauncherWindow($p.Id)
+    if ($h -ne [IntPtr]::Zero) { return $h }
+  }
+  return [IntPtr]::Zero
 }
 function Test-LauncherRunning {
   @(Get-Process -Name WhaleLauncher).Count -gt 0
@@ -88,19 +130,21 @@ function Get-WhaleStatus {
 }
 
 function Open-Launcher {
-  $p = Get-LauncherWin
-  if ($p) {
-    [Wing.Api]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-    [Wing.Api]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-  } else {
-    Start-Process -FilePath $Exe -WorkingDirectory $Root
-    Write-Log '从托盘打开启动器'
-    Start-Sleep -Seconds 4
-    $p2 = Get-LauncherWin
-    if ($p2) {
-      [Wing.Api]::ShowWindow($p2.MainWindowHandle, 9) | Out-Null
-      [Wing.Api]::SetForegroundWindow($p2.MainWindowHandle) | Out-Null
-    }
+  $h = Get-LauncherHwnd
+  if ($h -ne [IntPtr]::Zero) {
+    # 窗口还在（可能最小化在任务栏，或「最小化到后台」隐藏进了托盘）→ 直接恢复它
+    [Wing.Api]::ShowWindow($h, 9) | Out-Null
+    [Wing.Api]::SetForegroundWindow($h) | Out-Null
+    Write-Log '从托盘恢复启动器窗口'
+    return
+  }
+  Start-Process -FilePath $Exe -WorkingDirectory $Root
+  Write-Log '从托盘打开启动器'
+  Start-Sleep -Seconds 4
+  $h2 = Get-LauncherHwnd
+  if ($h2 -ne [IntPtr]::Zero) {
+    [Wing.Api]::ShowWindow($h2, 9) | Out-Null
+    [Wing.Api]::SetForegroundWindow($h2) | Out-Null
   }
 }
 function Open-WeChat {
@@ -179,7 +223,14 @@ function Stop-Whale {
     # 告诉启动器：这次是托盘菜单的「停止 / 退出」，不用再弹「最小化到后台 / 退出鲸鲸」选择框，
     # 直接优雅退出（启动器读到会把标记删掉；超过 20 秒的旧标记启动器会忽略）。
     try { Set-Content -LiteralPath (Join-Path $DataDir 'tray-exit.request') -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding UTF8 } catch { }
-    foreach ($p in $l) { try { [void]$p.CloseMainWindow() } catch { } }
+    foreach ($p in $l) {
+      $h = $p.MainWindowHandle
+      if ($h -eq [IntPtr]::Zero) { $h = [WhaleWin]::FindLauncherWindow($p.Id) }
+      if ($h -ne [IntPtr]::Zero) {
+        # 隐藏进托盘的窗口没有 MainWindowHandle，CloseMainWindow 是空操作 → 直接给它的顶层窗口发 WM_CLOSE
+        [void][WhaleWin]::PostMessageW($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+      }
+    }
     for ($i = 0; $i -lt 30; $i++) {
       Start-Sleep -Milliseconds 500
       if (@(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue).Count -eq 0) { break }

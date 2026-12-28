@@ -12,6 +12,34 @@ Add-Type -Namespace Wing -Name Api -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 '@
 
+# 启动器「最小化到后台」是把窗口 SW_HIDE 收进托盘，这时 Process.MainWindowHandle 会变成 0：
+# 托盘/桌面快捷方式要按进程枚举顶层窗口（类名 FLUTTER_RUNNER_WIN32_WINDOW）才找得到它。
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class WhaleWin {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  public static IntPtr FindLauncherWindow(int pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      if ((int)p != pid) return true;
+      StringBuilder sb = new StringBuilder(64);
+      GetClassName(h, sb, 64);
+      if (sb.ToString() == "FLUTTER_RUNNER_WIN32_WINDOW") { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+'@
+
 # 1. 托盘没在跑就挂上（脚本内部有单实例保护，重复起会自己退出）
 $trayProcs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*whale-tray.ps1*' })
 if ($trayProcs.Count -eq 0) {
@@ -22,11 +50,16 @@ if ($trayProcs.Count -eq 0) {
 }
 
 # 2. 启动器开着就拉到前台，没开就启动
-$win = Get-Process -Name WhaleLauncher | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if ($win) {
-  [Wing.Api]::ShowWindow($win.MainWindowHandle, 9) | Out-Null
-  [Wing.Api]::SetForegroundWindow($win.MainWindowHandle) | Out-Null
+$procs = @(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue)
+$h = [IntPtr]::Zero
+foreach ($p in $procs) { if ($p.MainWindowHandle -ne 0) { $h = $p.MainWindowHandle; break } }
+if ($h -eq [IntPtr]::Zero) {
+  # 「最小化到后台」隐藏进托盘后 MainWindowHandle 是 0，按进程枚举顶层窗口找它
+  foreach ($p in $procs) { $h = [WhaleWin]::FindLauncherWindow($p.Id); if ($h -ne [IntPtr]::Zero) { break } }
+}
+if ($h -ne [IntPtr]::Zero) {
+  [Wing.Api]::ShowWindow($h, 9) | Out-Null
+  [Wing.Api]::SetForegroundWindow($h) | Out-Null
 } else {
-  # 进程在但没窗口（后台驻留）时，再拉一次启动器，让它自己激活已有实例
   Start-Process -FilePath $Exe -WorkingDirectory $Root
 }
