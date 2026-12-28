@@ -126,8 +126,18 @@ function Start-Bridge {
       try { $tray.ShowBalloonTip(4000, '请用启动器重启桥接', '内核是启动器用管道模式启动的，托盘接不上桥接。请打开启动器 → 微信桥接 → 重启桥接。', [System.Windows.Forms.ToolTipIcon]::Info) } catch { }
       return
     }
-    Start-Process -FilePath $Python -ArgumentList '-u','bridge\__main__.py' -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardError (Join-Path $DataDir 'bridge-console.err.log') -Environment @{ PYTHONIOENCODING = 'utf-8'; PYTHONUTF8 = '1' }
-    Write-Log '启动微信桥接'
+    # 托盘由 run-tray.vbs 拉起的是 Windows PowerShell 5.1，它的 Start-Process 没有 -Environment
+    # （那是 PowerShell 7.4+ 的参数）。以前写在这上面：参数绑定失败被顶部 SilentlyContinue 吞掉，
+    # 日志还写「启动微信桥接」，实际桥接根本没起来 → 右键重启桥接一直没反应。
+    # 改成先设到当前进程环境（子进程继承）再启动，并保留失败日志。
+    $env:PYTHONIOENCODING = 'utf-8'
+    $env:PYTHONUTF8 = '1'
+    try {
+      Start-Process -FilePath $Python -ArgumentList '-u','bridge\__main__.py' -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardError (Join-Path $DataDir 'bridge-console.err.log') -ErrorAction Stop
+      Write-Log '启动微信桥接'
+    } catch {
+      Write-Log ('启动微信桥接失败：' + $_.Exception.Message)
+    }
   }
 }
 function Stop-Kernel {
@@ -166,6 +176,9 @@ function Stop-Whale {
   # 4.6.4：正常关窗口 = 启动器优雅停止（会做停止前记忆快照）；优先让启动器自己收尾
   $l = @(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue)
   if ($l.Count -gt 0) {
+    # 告诉启动器：这次是托盘菜单的「停止 / 退出」，不用再弹「最小化到后台 / 退出鲸鲸」选择框，
+    # 直接优雅退出（启动器读到会把标记删掉；超过 20 秒的旧标记启动器会忽略）。
+    try { Set-Content -LiteralPath (Join-Path $DataDir 'tray-exit.request') -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding UTF8 } catch { }
     foreach ($p in $l) { try { [void]$p.CloseMainWindow() } catch { } }
     for ($i = 0; $i -lt 30; $i++) {
       Start-Sleep -Milliseconds 500
@@ -180,6 +193,7 @@ function Stop-Whale {
   if ((Get-KernelProcs).Count -gt 0) { Stop-Kernel }
   if ((Get-BridgeProcs).Count -gt 0) { Stop-Bridge }
   if (@(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue).Count -gt 0) { Stop-Launcher }
+  Remove-Item -LiteralPath (Join-Path $DataDir 'tray-exit.request') -ErrorAction SilentlyContinue
   Write-Log '停止鲸鲸（托盘）'
 }
 function Exit-Tray {

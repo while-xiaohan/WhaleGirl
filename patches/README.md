@@ -87,3 +87,10 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 组网层 Tailscale（1.104.7，2026-12-26 按远程控制流程安装，已登出）：服务 Tailscale 原为 Automatic，已提权停止并改为 Manual；`StartUp\Tailscale.lnk` 移到 `data/backup/Tailscale-startup.lnk`；残留发现文件 `%LOCALAPPDATA%\WhaleGirlRemoteConsole\*.json` 已清。
 - 启动器内置 PhoneControl loopback socket 跑在 WhaleLauncher.exe 进程内、不 fork 子进程；不连控制台时无人可达，占用可忽略；要彻底关掉需改 Flutter 源码重编（tag windows-v4.6.4 → CI build.yml）。
 - 提权脚本与结果：`data/backup/disable-tailscale.ps1`、`data/backup/tailscale-disable.log`。以后若重新需要手机远程：管理员起 Tailscale 服务并登录，把 lnk 放回 StartUp，再手动开控制台。
+
+## 托盘右键「重启微信桥接」无效 + 启动器点 X 弹窗「最小化到后台 / 退出鲸鲸」（2026-12-28 夜）
+- 托盘「重启微信桥接」没反应根因：tools/whale-tray.ps1 的 Start-Bridge 用了 Start-Process -Environment（只有 PowerShell 7.4+ 有），而托盘由 run-tray.vbs 用 Windows PowerShell 5.1 拉起 → 参数绑定失败被顶部 $ErrorActionPreference='SilentlyContinue' 吞掉，日志照写「启动微信桥接」但桥接根本没起来。改成先设 $env:PYTHONIOENCODING/$env:PYTHONUTF8 再 Start-Process（try/catch 失败会写日志）。实测 5.1 下 Start-Bridge 拉起桥接 pid 15736，/api/status bridge.online=true；托盘已重启加载新脚本。
+- 之前状态「内核运行中 · 桥接已停止」的来由：22:53 启动器关闭时它拉起的桥接随看门狗退出，而 8787 内核是托盘拉的外部进程还活着 → 桥接真没了。修好托盘 Start-Bridge 后右键重启即可恢复心跳。
+- 启动器关闭询问（launcher_flutter）：main.dart setPreventClose(true)（Windows 也拦）；launcher_shell.dart onWindowClose 在 Windows 弹「关闭鲸鲸」：取消 / 最小化到后台（windowManager.minimize，内核+桥接继续跑）/ 退出鲸鲸（AutoSaveForm.flushAll → shutdownForExit → exit(0)）；窗口最小化时被关闭会先 restore 再弹框；托盘「停止/退出」会先写 data/tray-exit.request，启动器读到标记（≤20 秒内）不弹框直接退出，用完即删。
+- launcher_controller.dart shutdownForExit：结束自管桥接/内核后，Windows 上再停「不是本启动器拉起的」外部内核/桥接（bridge-ready.json 的 pid + status 的 kernelPid），这样托盘拉起的场景点「退出鲸鲸」也能退干净。
+- 重编：tag windows-v4.6.4 → CI build.yml → 覆盖 WhaleLauncher.exe/dll/launcher_runtime → 重跑 %TEMP%\wg_icon\patch_font2.py 鲸尾字形。

@@ -57,36 +57,97 @@ class _LauncherShellState extends State<LauncherShell> with WindowListener {
     super.dispose();
   }
 
+  /// 托盘右键「停止鲸鲸」「退出鲸鲸」会先写 data/tray-exit.request 再关窗口：
+  /// 那是用户已经明确选了退出，不再弹「最小化到后台 / 退出鲸鲸」选择框。
+  /// 超过 20 秒的标记视为上次残留，忽略。
+  Future<bool> _consumeTrayExitRequest() async {
+    final file = File(p.join(
+        controller.platform.rootDirectory, 'data', 'tray-exit.request'));
+    try {
+      if (!file.existsSync()) return false;
+      final age = DateTime.now().difference(file.lastModifiedSync());
+      file.deleteSync();
+      return age.inSeconds <= 20;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   @override
   void onWindowClose() async {
     if (_closing) return;
     _closing = true;
-    var stopLinuxRuntime = false;
-    if (controller.platform.usesManagedRuntime &&
-        await controller.platform.linuxCloseAction() == 'ask') {
-      if (!mounted) { _closing = false; return; }
-      final choice = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('关闭鲸鲸'),
-          content: const Text('关闭窗口后是否继续后台运行？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('继续后台运行')),
-            TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('停止运行')),
-          ],
-        ),
-      );
-      if (choice == null) { _closing = false; return; }
-      stopLinuxRuntime = choice;
-    }
-    final saved = await AutoSaveForm.flushAll();
-    if (!saved) {
-      // 保存失败或超时时保留窗口，让用户能看到失败提示并重试。
+    var exiting = false;
+    try {
+      var stopLinuxRuntime = false;
+      if (Platform.isWindows && !await _consumeTrayExitRequest()) {
+        if (!mounted) return;
+        // 窗口最小化时从任务栏「关闭窗口」也会走到这里：先把窗口还原，选择框才看得见。
+        if (await windowManager.isMinimized()) {
+          await windowManager.restore();
+        }
+        await windowManager.show();
+        await windowManager.focus();
+        if (!mounted) return;
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('关闭鲸鲸'),
+            content: const Text(
+                '最小化到后台：只收起窗口，内核和微信桥接继续运行。\n'
+                '退出鲸鲸：停止内核和微信桥接，并关闭程序。'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, 'cancel'),
+                  child: const Text('取消')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, 'minimize'),
+                  child: const Text('最小化到后台')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, 'exit'),
+                  child: const Text('退出鲸鲸')),
+            ],
+          ),
+        );
+        if (choice == null || choice == 'cancel') return;
+        if (choice == 'minimize') {
+          await windowManager.minimize();
+          return;
+        }
+      }
+      if (controller.platform.usesManagedRuntime &&
+          await controller.platform.linuxCloseAction() == 'ask') {
+        if (!mounted) return;
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('关闭鲸鲸'),
+            content: const Text('关闭窗口后是否继续后台运行？'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('继续后台运行')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('停止运行')),
+            ],
+          ),
+        );
+        if (choice == null) return;
+        stopLinuxRuntime = choice;
+      }
+      final saved = await AutoSaveForm.flushAll();
+      if (!saved) {
+        // 保存失败或超时时保留窗口，让用户能看到失败提示并重试。
+        return;
+      }
+      await controller.shutdownForExit(stopLinuxRuntime: stopLinuxRuntime);
+      exiting = true;
+    } finally {
+      // 取消 / 最小化 / 保存失败后恢复，下一次点 X 仍能弹出选择。
       _closing = false;
-      return;
     }
-    await controller.shutdownForExit(stopLinuxRuntime: stopLinuxRuntime);
-    exit(0);
+    if (exiting) exit(0);
   }
 
   LauncherAppController get controller => widget.controller;
