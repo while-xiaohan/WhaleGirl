@@ -110,13 +110,13 @@ function Get-WhaleStatus {
     }
   }
 
-  $kp = Get-KernelProcs
+  $kp = @(Get-KernelProcs)
   if ($kp.Count -gt 0) {
     $st.KernelOk = $true
     if ($st.Kernel -eq '已停止') { $st.Kernel = '运行中' }
   }
 
-  $bp = Get-BridgeProcs
+  $bp = @(Get-BridgeProcs)
   if ($bp.Count -gt 0) {
     $st.BridgeProc = $true
     if (-not $st.BridgeOk) {
@@ -158,14 +158,14 @@ function Open-WeChat {
 }
 
 function Start-Kernel {
-  if ((Get-KernelProcs).Count -eq 0) {
+  if (@(Get-KernelProcs).Count -eq 0) {
     Start-Process -FilePath $Node -ArgumentList 'server.js','--no-browser' -WorkingDirectory $Root -WindowStyle Hidden
     Write-Log '启动内核'
   }
 }
 function Start-Bridge {
-  if ((Get-BridgeProcs).Count -eq 0) {
-    if (-not (Test-KernelHttp) -and (Get-KernelProcs).Count -gt 0) {
+  if (@(Get-BridgeProcs).Count -eq 0) {
+    if (-not (Test-KernelHttp) -and @(Get-KernelProcs).Count -gt 0) {
       Write-Log '内核为启动器管道模式（无 8787 HTTP），托盘无法直连桥接，需在启动器「微信桥接」页重启'
       try { $tray.ShowBalloonTip(4000, '请用启动器重启桥接', '内核是启动器用管道模式启动的，托盘接不上桥接。请打开启动器 → 微信桥接 → 重启桥接。', [System.Windows.Forms.ToolTipIcon]::Info) } catch { }
       return
@@ -238,11 +238,11 @@ function Stop-Whale {
     Write-Log '托盘请求关闭启动器（优雅停止）'
   }
   for ($i = 0; $i -lt 24; $i++) {
-    if (((Get-KernelProcs).Count -eq 0) -and ((Get-BridgeProcs).Count -eq 0)) { break }
+    if ((@(Get-KernelProcs).Count -eq 0) -and (@(Get-BridgeProcs).Count -eq 0)) { break }
     Start-Sleep -Milliseconds 500
   }
-  if ((Get-KernelProcs).Count -gt 0) { Stop-Kernel }
-  if ((Get-BridgeProcs).Count -gt 0) { Stop-Bridge }
+  if (@(Get-KernelProcs).Count -gt 0) { Stop-Kernel }
+  if (@(Get-BridgeProcs).Count -gt 0) { Stop-Bridge }
   if (@(Get-Process -Name WhaleLauncher -ErrorAction SilentlyContinue).Count -gt 0) { Stop-Launcher }
   Remove-Item -LiteralPath (Join-Path $DataDir 'tray-exit.request') -ErrorAction SilentlyContinue
   Write-Log '停止鲸鲸（托盘）'

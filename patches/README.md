@@ -105,3 +105,12 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 用户觉得第一版 Material AlertDialog（黑底方框+橙色文字按钮）不融合。改用应用内统一的 LauncherDialog（与其它弹窗同一套 popupBg/dialogCornerBase=14/边框/字体）+ 图标徽章标题「关闭鲸鲸」+ 两张可点选项卡片（最小化到后台：accent 图标徽章；退出鲸鲸：bad 红；悬停描边高亮+chevron），底部 ghost「取消」。
 - 代码：launcher_flutter/lib/ui/shell/launcher_shell.dart 的 _showCloseDialog() 与 _CloseChoiceTile；提交 28c1f71，tag windows-v4.6.4 → CI run 52332208146 success → 覆盖部署（备份 data\backups\launcher-before-close-dialog-v2-20261229-0010）+ patch_font2.py。
 - 实测：X 弹新弹窗；点「最小化到后台」→ iconic=True、内核/桥接进程仍在、桥接心跳正常；还原后再 X 点「退出鲸鲸」→ 启动器+内核+桥接全停，tray.log 记「启动器窗口关闭（鲸鲸已停止）」。之后重新拉起启动器点「启动」恢复运行（桥接在线 心跳9s 微信已连接）。
+
+## 关闭询问简化 + 「最小化到后台」改成真正收起窗口（2026-12-29 01:00-01:15）
+- 弹窗简化（提交 2f3f47d）：去掉顶部图标徽章和问句，宽度 330；只留标题「关闭鲸鲸」+ 两行选项（图标+标题+一句说明：最小化到后台「窗口关掉，只留托盘图标在后台运行」/ 退出鲸鲸「后台的内核和微信桥接也一起关掉」）+ 右下「取消」。
+- 行为：选「最小化到后台」= windowManager.hide()（SW_HIDE，窗口/任务栏按钮都没了，只剩托盘图标 + 内核/桥接后台跑）；「退出鲸鲸」= flush 设置 → shutdownForExit（含停外部内核/桥接）→ exit(0)。
+- 隐藏窗口的善后（tools/whale-tray.ps1 + tools/whale-launch.ps1）：隐藏后 MainWindowHandle=0，新增 Add-Type WhaleWin.FindLauncherWindow(pid)（EnumWindows 找类名 FLUTTER_RUNNER_WIN32_WINDOW 的顶层窗口）：托盘「打开启动器」/双击、托盘 Stop-Whale（PostMessage WM_CLOSE）、桌面快捷方式 whale-launch.ps1 都能找回/关闭隐藏窗口；找不到才新开进程。
+- 桌面 + 开始菜单的 鲸鲸.lnk 原来直接指向 WhaleLauncher.exe（隐藏后点它会开第二个实例）→ 已全部改成 powershell -File tools\whale-launch.ps1（与启动文件夹/任务栏固定项一致，icon 仍是 WhaleLauncher.exe）；旧 .lnk 备份 data\backups\shortcuts-before-launcher-wrapper。
+- 托盘 bug：修 Get-WhaleStatus 里 $kp=$kp|@() 的 .Count 在单个 CimInstance 时是 $null → 管道模式(无8787)下托盘一直误报「内核已停止/桥接已停止」、隐藏后误报「鲸鲸已停止」。已改成 @(Get-KernelProcs).Count 等（提交 2f3f47d 后补）。
+- 顺带：01:03:21 智谱 429 触发了聊天 switchFallback 把 settings.json 改成 siliconflow（402 也失败）→ 已把 settings.json 改回 zhipu / glm-5.3-flash（备份 data\backups\settings.json.bak-before-provider-restore-*），重启内核后设置页显示智谱。
+- 实测：点 X → v3 弹窗；最小化到后台 → IsWindowVisible=False、MainWindowHandle=0、主进程/内核/桥接还在，托盘日志「启动器窗口关闭，内核仍在跑，托盘已提示」；跑 whale-launch.ps1（=新桌面快捷方式）→ 同一 pid 窗口恢复，没有第二个进程；对隐藏窗口模拟托盘停止（flag+WM_CLOSE）→ 不弹框直接退出、内核桥接停掉。
