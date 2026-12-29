@@ -146,3 +146,11 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - src/llm/client.js switchFallback order 增加 'moonshot'（zhipu,deepseek,qwen,siliconflow,moonshot）：哪家 429/401 就自动切到另一家存过 key 的并重试。
 - 重启内核+桥接（whale-tray.ps1 -SelfTest -Do restart-kernel，12s；新 node/python 均为启动器子进程）。
 - 补发 Suki酱 的回复（桥接 data/resend-queue.json 机制）：人工生成「你好，刚看到消息。今天想聊点什么？」入队 → 桥接 00:04:26 扫到，00:04:29 [resend] stage=success（后台通道发出）。
+## 语音转文字修复：硅基流动 ASR（OpenAI multipart）（2026-12-30 00:12-00:20）
+- 现象：Suki酱 00:05:06 / 00:10:57 / 00:11:09 连发 3 条语音，桥接日志 `语音识别失败： <HTTPError 400: 'Bad Request'>` →「语音没识别出内容，先不说话」，鲸鲸不回。
+- 根因：不是 key。`data/config.json` 的 voice.apiKey 被清空后是 `resolve_voice_key` 同源兜底拿到了 settings.apiKey（硅基新 key），但 `bridge/voice.py asr_transcribe` 对非 deepseek 一律用 dashscope 风格 JSON payload（input.messages[].content[].audio base64），硅基流动只认 OpenAI 兼容 multipart（file+model）→ 400。
+- 修（bridge/voice.py）：新增 `_is_openai_multipart_asr(provider, base_url)`（provider=siliconflow 或 host 为 *.siliconflow.cn / siliconflow.com）和 `_openai_multipart_transcribe`（multipart：file=voice.wav audio/wav + model；Bearer key；解析 `data.text`）；asr_transcribe 在 deepseek 分支之后走该分支。voice.provider 仍为 custom（configSchema enum 没有 siliconflow 值），靠 URL 主机名识别，不用动 schema。
+- config：`voice.apiKey` 显式写入新硅基 key（pk-…，51 位，与 settings.apiKey 同一把；备份 data/backups/config.json.bak-before-voicekey-20261230-0017xx）；voice.baseUrl/model 不变（https://api.siliconflow.cn/v1/audio/transcriptions / XingChenAGI/XingChenASR-V3.2-Ultra）。
+- 验证：① 直接 multipart 调接口 HTTP 200 → text「这段翻唱」；② import bridge/voice.py 调 asr_transcribe（provider=custom）→「这段翻唱」；③ 解 Suki酱 真实 silk（wxid_dbllhv44frjx22_29.silk，11.3s）→ wav → asr_transcribe →「亲，我那两个朋友说你是套发型的是比较反骨的是不是呀？还是」。
+- 重启桥接（whale-tray.ps1 -SelfTest -Do restart-bridge）→ 桥接 pid 33836，日志 `[agent_diag] subject=voice stage=configuration status=ready code=VOICE_ENABLED`，已正常连上内核回复。
+- 搜索侧检查：websearch.api.providers=[deepseek,zhihu] 均无 key（deepseek_key_missing / zhihu_secret_missing）→ 自动回退本地 Bing/360；实测 websearch.searchResult（node runtime\node.exe）2 个查询 206-340ms 返回 4 条 ✅，本地搜索可用，不改配置。DSH 的 ANT_BAILIAN key 试千问搜索接口被拒（http_error），不采用。

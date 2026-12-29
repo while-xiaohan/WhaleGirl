@@ -160,6 +160,50 @@ def _deepseek_transcribe(wav_bytes, api_key, base_url, timeout):
     return str(data.get("text") or "").strip()
 
 
+def _is_openai_multipart_asr(provider, base_url):
+    """硅基流动等 OpenAI 兼容的 /audio/transcriptions：multipart 上传 file + model。"""
+    try:
+        host = (urlsplit(str(base_url or '')).hostname or '').lower()
+    except ValueError:
+        host = ''
+    if str(provider or '').strip().lower() == 'siliconflow':
+        return True
+    return host == 'api.siliconflow.cn' or host.endswith('.siliconflow.cn') or host.endswith('siliconflow.com')
+
+
+def _openai_multipart_transcribe(wav_bytes, api_key, model, base_url, timeout):
+    import urllib.error
+    import urllib.request
+    import uuid
+
+    boundary = "----whale" + uuid.uuid4().hex
+    body = b"".join([
+        ("--%s\r\n" % boundary
+         + 'Content-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+         + "Content-Type: audio/wav\r\n\r\n").encode("utf-8") + wav_bytes + b"\r\n",
+        ("--%s\r\n" % boundary
+         + 'Content-Disposition: form-data; name="model"\r\n\r\n'
+         + str(model or "") + "\r\n").encode("utf-8"),
+        ("--%s--\r\n" % boundary).encode("utf-8"),
+    ])
+    req = urllib.request.Request(
+        base_url,
+        data=body,
+        headers={
+            "Authorization": "Bearer " + api_key,
+            "Content-Type": "multipart/form-data; boundary=" + boundary,
+            "Content-Length": str(len(body)),
+        },
+    )
+    try:
+        with _open_asr(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        # 只记状态码，不把响应正文（可能回显音频信息）带进日志。
+        raise RuntimeError("ASR HTTP %s" % exc.code)
+    return str(data.get("text") or "").strip()
+
+
 def asr_transcribe(wav_bytes, api_key, model, base_url, timeout=90, provider="auto"):
     """把 wav 字节交给语音识别接口，返回文字；失败抛异常或返回空串。"""
     import base64
@@ -170,6 +214,8 @@ def asr_transcribe(wav_bytes, api_key, model, base_url, timeout=90, provider="au
     mode = effective_provider(provider, base_url)
     if mode == "deepseek":
         return _deepseek_transcribe(wav_bytes, api_key, base_url, timeout)
+    if _is_openai_multipart_asr(provider, base_url):
+        return _openai_multipart_transcribe(wav_bytes, api_key, model, base_url, timeout)
     payload = {
         "model": model,
         "input": {
