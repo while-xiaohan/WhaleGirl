@@ -139,3 +139,10 @@ git apply --3way  "patches\鲸鲸-全部自定义功能-4.6.4.patch"
 - 新增自检入口：whale-tray.ps1 -SelfTest [-Do restart-kernel|restart-bridge|start-whale|open-launcher|open-wechat|stop]（不建图标、绕过单实例锁，只跑函数并打印状态耗时）。
 - 核验：打开启动器（最小化→ShowWindow 还原；隐藏→FindLauncherWindow 枚举找回并显示）✅；打开微信（Weixin 主窗口句柄 2033738 在，未实际前置）✅；重启内核 ✅；重启微信桥接 ✅；停止鲸鲸（02:31 Stop-Whale 优雅停：启动器退出+内核桥接全停）✅；退出并关闭图标=Stop-Whale+Exit-Tray、只关图标=Set-Muted+Exit-Tray（未单独实测，逻辑未动）。
 - 收尾：托盘已重启为最终脚本（pid 18872），启动器窗口恢复「最小化到后台」隐藏，鲸鲸运行中（启动器 6960 / 内核 33460 / 桥接 13304）；旧脚本备份 tools\whale-tray.ps1.bak-before-lagfix-20261229-0240。
+## 供应商切换：硅基流动 DeepSeek + 月之暗面 Kimi 互为备用（2026-12-30 00:03-00:05）
+- 23:52 月之暗面 Kimi 又 429 Concurrency rate limit 1（Tier0 并发 1；当时是回 Suki酱 的「你好呀」）→ 发了 429 文案。
+- 硅基流动：用 DSH 的 SILICONFLOW_API_KEY（pk-…51 位，实测 /v1/models 200、deepseek-ai/DeepSeek-V4.1-Flash 可回）；鲸鲸 01:24 备份里旧的硅基 key 已失效（401 Token invalid），DSH 里 /v1/user/info 返回 410（接口已下线），余额看不了，直接调 chat/completions 成功为准。
+- settings.json：provider=siliconflow、baseUrl=https://api.siliconflow.cn/v1、model=deepseek-ai/DeepSeek-V4.1-Flash、apiKey=硅基 key；keys 保留 moonshot + 新增 siliconflow；vision 改 Qwen/Qwen3.8-27B + 硅基地址。备份 data/backups/settings.json.bak-before-siliconflow-20261230-000331。
+- src/llm/client.js switchFallback order 增加 'moonshot'（zhipu,deepseek,qwen,siliconflow,moonshot）：哪家 429/401 就自动切到另一家存过 key 的并重试。
+- 重启内核+桥接（whale-tray.ps1 -SelfTest -Do restart-kernel，12s；新 node/python 均为启动器子进程）。
+- 补发 Suki酱 的回复（桥接 data/resend-queue.json 机制）：人工生成「你好，刚看到消息。今天想聊点什么？」入队 → 桥接 00:04:26 扫到，00:04:29 [resend] stage=success（后台通道发出）。

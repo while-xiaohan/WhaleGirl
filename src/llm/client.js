@@ -487,7 +487,7 @@ class DeepSeekClient {
       const { loadSettings, saveSettings, PROVIDERS } = require('../infra/config');
       const saved = loadSettings(this.config).keys || {};
       const current = String(this.provider || '');
-      const order = ['zhipu', 'deepseek', 'qwen', 'siliconflow'];
+      const order = ['zhipu', 'deepseek', 'qwen', 'siliconflow', 'moonshot'];
       for (const name of order) {
         if (name === current) continue;
         const key = saved[name];
